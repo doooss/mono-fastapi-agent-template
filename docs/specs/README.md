@@ -25,6 +25,12 @@
 | --- | --- |
 | 에이전트 실행 — 이벤트 계약 · 백엔드 매핑 | [flows/agent-run.md](flows/agent-run.md) |
 
+### pages (`apps/web/src/*`)
+
+| 개체 | 문서 | 코드 |
+| --- | --- | --- |
+| agent-workspace | [pages/agent-workspace.md](pages/agent-workspace.md) | `apps/web/src` · `docker/web.Dockerfile` |
+
 ## 공통 규약
 
 모든 모듈 문서의 `Response` 는 아래 성공 래퍼의 `data` 를 뜻한다 (SSE 제외). JSON 모양은 nestjs-template 과 같다. 근거: `api/main.py` `create_app`, [fastapi-common](packages/fastapi-common.md).

@@ -510,7 +510,11 @@ export function appVersionFiles(root = 'apps') {
   if (!existsSync(root)) return [];
   return readdirSync(root, { withFileTypes: true })
     .filter((d) => d.isDirectory())
-    .filter((d) => existsSync(join(root, d.name, 'pyproject.toml')))
+    .filter(
+      (d) =>
+        existsSync(join(root, d.name, 'pyproject.toml')) ||
+        existsSync(join(root, d.name, 'package.json')),
+    )
     .map((d) => join(root, d.name, 'VERSION'))
     .sort();
 }

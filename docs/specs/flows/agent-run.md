@@ -2,8 +2,8 @@
 entity: flow
 name: agent-run
 code: [packages/agent-core/src/agent_core, apps/api/src/api/modules/agents]
-updated: 2026-11-21
-refs: 261121_001_template-bootstrap
+updated: 2026-12-07
+refs: 261207_001_agent-web-app
 ---
 
 # 에이전트 실행 — 이벤트 계약과 백엔드 매핑
@@ -14,6 +14,7 @@ refs: 261121_001_template-bootstrap
 
 | 개체 | 역할 | 사양 |
 | --- | --- | --- |
+| agent-workspace (웹) | 독립 SPA 클라이언트 · SSE 스트리밍 · 실행 인스펙터 | [pages/agent-workspace.md](../pages/agent-workspace.md) |
 | agents (앱) | HTTP · 세션 / 실행 기록 · SSE | [modules/agents.md](../modules/agents.md) |
 | agent-core | 이벤트 계약 · Runner · 도구 실행 · 관측 · 백엔드 3종 | [packages/agent-core.md](../packages/agent-core.md) |
 

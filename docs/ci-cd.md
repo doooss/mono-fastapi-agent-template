@@ -22,6 +22,7 @@
 | **Commit audit** | 이번 push / PR 의 커밋을 **하나씩** 감사 → 실행 Summary 에 표 (`commit · subject · Refs · Spec · ADR · ship · result`) |
 | CI scripts test | `.github/scripts/*.test.mjs` · `scripts/*.test.mjs` (릴리스 · PR 본문 · 감사 · agent-work 도구, Node 24) |
 | Verify | `uv sync --locked` → `check-types` (mypy) → `lint` (ruff) → `test` → `test:e2e` (SQLite 파일 + Alembic) |
+| Verify web | `apps/web` — `pnpm install --frozen-lockfile` → `check-types` (tsc) → `lint` (eslint) → `test` (vitest) → `build` (vite) |
 
 커밋 감사 규칙 ([commit-audit.mjs](../.github/scripts/commit-audit.mjs) · [ship-gate.mjs](../.github/scripts/ship-gate.mjs)):
 
@@ -83,17 +84,20 @@ main 직접 PR 머지 (hotfix) ─► [Hotfix Release] patch 태그 + develop �
 
 | 설정 | 위치 | 기본 |
 | --- | --- | --- |
-| `DEPLOY_APPS` | variable (JSON 배열) | ``["api"]`` |
+| `DEPLOY_APPS` | variable (JSON 배열) | ``["api","web"]`` |
 | `DEPLOY_WEBHOOK_URL` | environment(`sandbox` / `prod`) secret | 없음 = push 까지만 |
 | 승인 게이트 | environment `prod` → required reviewers | 없음 |
 
 수동 재배포 / 롤백: **Actions → Deploy (reusable) → Run workflow** (environment · tag).
-로컬 이미지: `uv run poe docker:build` → `docker run -p 3000:3000 -e ALLOWED_ORIGINS=https://example.com -e DOCS_PASSWORD=<secret> -e ANTHROPIC_API_KEY=<key> api:local` (production 은 앞의 둘 필수, 포트 = `PORT` 기본 3000). 이미지 기본 = SQLite `/app/data` + 기동 시 `alembic upgrade head` (`DB_MIGRATE_ON_START=true`) — 다중 인스턴스 · Postgres 는 `DATABASE_URL` 을 주고 마이그레이션을 배포 단계로 옮긴 뒤 끈다.
+로컬 이미지:
+- API: `uv run poe docker:build` → `docker run -p 3000:3000 -e ALLOWED_ORIGINS=https://example.com -e DOCS_PASSWORD=<secret> -e ANTHROPIC_API_KEY=<key> api:local` (production 은 앞의 둘 필수, 포트 = `PORT` 기본 3000). 이미지 기본 = SQLite `/app/data` + 기동 시 `alembic upgrade head` (`DB_MIGRATE_ON_START=true`) — 다중 인스턴스 · Postgres 는 `DATABASE_URL` 을 주고 마이그레이션을 배포 단계로 옮긴 뒤 끈다.
+- Web: `uv run poe docker:build:web` → `docker run -p 8080:8080 -e API_UPSTREAM=http://host.docker.internal:3000 web:local` (또는 분리 오리진 빌드 시 `--build-arg VITE_API_BASE_URL=https://api.example.com`). 두 컨테이너를 함께 띄우려면 `docker compose -f docker/compose.yml up --build`.
 
 ## 로컬 검증
 
 ```bash
 uv run poe check-types && uv run poe lint && uv run poe test && uv run poe test:e2e
+uv run poe check-types:web && uv run poe lint:web && uv run poe test:web && uv run poe build:web
 node --test ".github/scripts/*.test.mjs" "scripts/*.test.mjs"
 uv run poe ship:check
 ```

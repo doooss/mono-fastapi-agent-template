@@ -1,12 +1,13 @@
 // node --test .github/scripts/
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 
 import {
+  appVersionFiles,
   bump,
   canariesUpTo,
   classifyTags,
@@ -275,5 +276,22 @@ describe('alreadyReleasedIn (prod release rerun)', () => {
       alreadyReleasedIn('v0.1.1-canary.1', [], () => true),
       null,
     );
+  });
+});
+
+describe('appVersionFiles', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-apps-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('finds VERSION targets for both Python and Node apps', () => {
+    mkdirSync(join(dir, 'api'), { recursive: true });
+    mkdirSync(join(dir, 'web'), { recursive: true });
+    mkdirSync(join(dir, 'notes'), { recursive: true });
+    writeFileSync(join(dir, 'api/pyproject.toml'), '[project]\n');
+    writeFileSync(join(dir, 'web/package.json'), '{}\n');
+    assert.deepEqual(appVersionFiles(dir), [
+      join(dir, 'api/VERSION'),
+      join(dir, 'web/VERSION'),
+    ]);
   });
 });

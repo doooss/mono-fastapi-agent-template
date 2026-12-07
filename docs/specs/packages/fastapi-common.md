@@ -2,8 +2,8 @@
 entity: package
 name: fastapi-common
 code: [packages/fastapi-common/src/fastapi_common]
-updated: 2026-11-21
-refs: 261121_001_template-bootstrap
+updated: 2026-12-07
+refs: 261207_001_agent-web-app
 ---
 
 # fastapi-common (`fastapi_common`)
@@ -24,7 +24,7 @@ refs: 261121_001_template-bootstrap
 | `AppError(status, code, client_message, system_message=None, data=None)` · `ErrorCode` · `ErrorResponse` | 비즈니스 에러 · 기본 코드 · 에러 모델 |
 | `StandardResponse[T]` · `ok(data, status_code=200)` | 성공 래퍼 (`spendTime` = 요청 시작부터) |
 | `PageQuery` · `page_query` (Depends) · `Page[T]` · `Page.build(items, total, query)` | 목록 |
-| `Base` · `IdMixin` · `TimestampMixin` · `UTCDateTime` · `utcnow` · `Database(url)` | SQLAlchemy 2 async — 이름 규칙 고정 metadata · uuid hex id · UTC aware 시각 · engine(`hide_parameters` — 오류 · 로그에 바인드 값 없음) / sessionmaker / `ping` / `dispose` |
+| `Base` · `IdMixin` · `TimestampMixin` · `UTCDateTime` · `utcnow` · `Database(url)` | SQLAlchemy 2 async — 이름 규칙 고정 metadata · uuid hex id · UTC aware 시각 · engine(`hide_parameters` — 오류 · 로그에 바인드 값 없음, SQLite 연결마다 `PRAGMA foreign_keys=ON`) / sessionmaker / `ping` / `dispose` |
 | `mount_docs(app, *, user, password, title)` | `/api` (Swagger) · `/api-json` · `/docs` (ReDoc) basic auth |
 
 ## 규칙 · 불변조건

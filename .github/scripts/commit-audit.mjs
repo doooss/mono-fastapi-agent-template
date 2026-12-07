@@ -67,7 +67,7 @@ export function isDeployPath(path) {
     isCodePath(path) ||
     /^(docker\/|\.dockerignore$)/.test(path) ||
     /^(pyproject\.toml|uv\.lock|\.python-version)$/.test(path) ||
-    /^(apps|packages)\/[^/]+\/(pyproject\.toml|VERSION|alembic\.ini)$/.test(
+    /^(apps|packages)\/[^/]+\/(pyproject\.toml|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|VERSION|alembic\.ini|index\.html|vite\.config\.ts|tsconfig\.json)$/.test(
       path,
     ) ||
     /^apps\/[^/]+\/(migrations|public|scripts)\//.test(path)
@@ -77,8 +77,8 @@ export function isDeployPath(path) {
 export function isTestPath(path) {
   return (
     /(^|\/)(test_[^/]+|[^/]+_test|conftest)\.py$/.test(path) ||
-    /\.test\.mjs$/.test(path) ||
-    /^(apps|packages)\/[^/]+\/tests\//.test(path)
+    /\.(test|spec)\.(mjs|cjs|js|ts|tsx)$/.test(path) ||
+    /^(apps|packages)\/[^/]+\/(tests|src\/tests)\//.test(path)
   );
 }
 

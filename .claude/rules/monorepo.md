@@ -7,6 +7,7 @@
 ```
 apps/
   api/                 FastAPI 앱 (project "api", import `api`) · migrations/ · VERSION · tests/
+  web/                 독립 웹 UI (Vite + React + TS + Tailwind, pnpm) · VERSION · src/tests/
 packages/
   agent-core/          백엔드 무관 에이전트 런타임 (import `agent_core`)
   fastapi-common/      공유 FastAPI 인프라 (import `fastapi_common`)

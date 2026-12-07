@@ -56,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ fromJSON(inputs.apps || vars.DEPLOY_APPS || '["api"]') }}
+        app: ${{ fromJSON(inputs.apps || vars.DEPLOY_APPS || '["api","web"]') }}
     steps:
       - name: Validate inputs
         env:

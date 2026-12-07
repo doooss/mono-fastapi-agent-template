@@ -12,3 +12,4 @@
 | [0006](0006-subagent-as-delegate-tool.md) | 서브에이전트 = 모든 백엔드에서 위임 도구 | Accepted | 2026-11-21 |
 | [0007](0007-sqlalchemy-alembic.md) | DB = SQLAlchemy 2 async + Alembic, 기본 SQLite | Accepted | 2026-11-21 |
 | [0008](0008-run-bound-to-request.md) | 실행 = 요청에 묶인 SSE + 이벤트 기록 | Accepted | 2026-11-21 |
+| [0009](0009-separate-web-app-architecture.md) | 독립 웹 앱(`apps/web`)과 FastAPI 서버(`apps/api`) 분리 구조 | Accepted | 2026-12-07 |

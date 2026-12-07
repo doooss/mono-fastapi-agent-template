@@ -41,6 +41,8 @@ describe('paths', () => {
     assert.ok(isTestPath('packages/agent-core/src/agent_core/test_tools.py'));
     assert.ok(isTestPath('apps/api/tests/e2e/test_runs.py'));
     assert.ok(isTestPath('apps/api/tests/conftest.py'));
+    assert.ok(isCodePath('apps/web/src/App.tsx'));
+    assert.ok(isTestPath('apps/web/src/tests/sse.test.ts'));
   });
 });
 
@@ -452,7 +454,12 @@ describe('review round 2 regressions', () => {
   it('errors when a ci/docs commit changes deploy outputs', () => {
     for (const path of [
       'docker/api.Dockerfile',
+      'docker/web.Dockerfile',
       'apps/api/pyproject.toml',
+      'apps/web/package.json',
+      'apps/web/pnpm-lock.yaml',
+      'apps/web/index.html',
+      'apps/web/VERSION',
       'uv.lock',
       'apps/api/migrations/versions/0001_init.py',
       'apps/api/alembic.ini',

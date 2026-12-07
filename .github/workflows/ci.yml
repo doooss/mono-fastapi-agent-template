@@ -4,8 +4,9 @@ name: CI
 #   commits : 커밋 단위 감사 — Conventional Commits · Refs/Spec/ADR footer · done task 출고 게이트
 #             (.github/scripts/commit-audit.mjs). 결과 표 = Actions 실행 요약(Summary).
 #             vars.COMMIT_AUDIT_STRICT == 'true' 이면 warning 도 실패.
-#   scripts : .github/scripts · scripts 단위 테스트 (릴리스 · PR 본문 · 커밋 감사 · agent-work 도구)
-#   verify  : uv sync --locked → check-types (mypy) → lint (ruff) → test → test:e2e
+#   scripts    : .github/scripts · scripts 단위 테스트 (릴리스 · PR 본문 · 커밋 감사 · agent-work 도구)
+#   verify     : uv sync --locked → check-types (mypy) → lint (ruff) → test → test:e2e
+#   verify-web : apps/web (pnpm --frozen-lockfile → check-types → lint → test → build)
 
 on:
   push:
@@ -85,3 +86,32 @@ jobs:
       # e2e = real SQLite file per test + Alembic migrations + scripted agent backend (no model calls)
       - name: Test (e2e)
         run: uv run poe test:e2e
+
+  verify-web:
+    name: Verify web (types / lint / test / build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Enable pnpm
+        run: corepack enable && corepack prepare pnpm@11.5.2 --activate
+
+      - name: Install
+        run: pnpm --dir apps/web install --frozen-lockfile
+
+      - name: Type check
+        run: pnpm --dir apps/web check-types
+
+      - name: Lint
+        run: pnpm --dir apps/web lint
+
+      - name: Test
+        run: pnpm --dir apps/web test
+
+      - name: Build
+        run: pnpm --dir apps/web build
