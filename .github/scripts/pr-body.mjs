@@ -22,7 +22,8 @@ import {
 } from './release.mjs';
 
 export const COMMITS_START =
-  '<!-- commits:start (자동 생성 — 이 블록은 push 마다 덮어씀) -->';
+  '<!-- commits:start (auto-generated — overwritten on every push) -->';
+// 마커 탐색 = 앞부분만 비교 → 이전 한국어 마커(`<!-- commits:start (자동 생성 …`)도 같은 블록으로 인식
 export const COMMITS_END = '<!-- commits:end -->';
 
 export function toCommits(pages) {
@@ -48,7 +49,7 @@ export function renderCommitBlock(commits, prUrl) {
   });
   // 릴리스 노트의 h3 를 PR 본문 계층(## 변경 내용 아래)에 맞춰 h4 로 내림
   const body = notes.replace(/^### /gm, '#### ').trimEnd();
-  return `${COMMITS_START}\n**커밋 ${commits.length}개**\n\n${body}\n${COMMITS_END}`;
+  return `${COMMITS_START}\n**${commits.length} commit${commits.length === 1 ? '' : 's'}**\n\n${body}\n${COMMITS_END}`;
 }
 
 // 마커 유실 대비: 단일 커밋 PR 은 GitHub 가 본문을 커밋 메시지로 채워 템플릿 주석(마커)이 빠진다.
@@ -102,26 +103,27 @@ export function moveLeadingSummary(prBody) {
 
 // "Why PR?" 체크박스 (PR 템플릿) — 커밋 conventional type 에 해당하는 항목을 체크만 한다 (해제 X).
 // 템플릿에 해당 줄이 없으면 변화 없음.
+// [라벨 목록, 매칭] — 첫 라벨 = 현재 PR 템플릿(영문), 나머지 = 이전 한국어 템플릿 호환
 export const WHY_BOXES = [
-  ['새로운 기능 추가', (c) => c.type === 'feat'],
-  ['리팩토링', (c) => c.type === 'refactor' || c.type === 'perf'],
-  ['버그 수정', (c) => c.type === 'fix'],
-  ['문서 수정', (c) => c.type === 'docs'],
+  [['New feature', '새로운 기능 추가'], (c) => c.type === 'feat'],
   [
-    '빌드 부분 패키지 매니저 수정 및 라이브러리 업데이트',
-    (c) => c.type === 'build' || c.type === 'ci',
+    ['Refactoring', '리팩토링'],
+    (c) => c.type === 'refactor' || c.type === 'perf',
   ],
-  ['코드 스타일 수정', (c) => c.type === 'style'],
-  ['테스트 추가', (c) => c.type === 'test'],
-  ['UI 수정', (c) => c.scope === 'ui'],
+  [['Bug fix', '버그 수정'], (c) => c.type === 'fix'],
+  [['Documentation', '문서 수정'], (c) => c.type === 'docs'],
+  [['Build', '빌드 부분'], (c) => c.type === 'build' || c.type === 'ci'],
+  [['Code style', '코드 스타일 수정'], (c) => c.type === 'style'],
+  [['Tests', '테스트 추가'], (c) => c.type === 'test'],
+  [['UI', 'UI 수정'], (c) => c.scope === 'ui'],
 ];
 
 export function checkWhyBoxes(prBody, commits) {
   const parsed = commits
     .filter((c) => !isReleaseCommit(c.subject))
     .map(parseCommit);
-  const wanted = WHY_BOXES.filter(([, match]) => parsed.some(match)).map(
-    ([label]) => label,
+  const wanted = WHY_BOXES.filter(([, match]) => parsed.some(match)).flatMap(
+    ([labels]) => labels,
   );
   return prBody.replace(
     /^([-*] )\[ \]( (.+))$/gm,

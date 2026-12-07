@@ -10,13 +10,15 @@
 //   stable --bump <patch|minor|major>       최신 canary → prod 버전 (+ main 핫픽스 역머지 검증)
 //          [--base <ref>] [--main <ref>]
 //   hotfix                                  main HEAD → patch 핫픽스 버전 + canary 재배치 계획
-//   set-version <X.Y.Z>                     apps/*/VERSION 기록 (앱 전체 동일 버전)
+//   set-version <X.Y.Z>                     앱 버전 파일 기록 (앱 전체 동일 버전) → 기록한 파일 경로를 stdout
+//                                           Node 앱 = package.json#version, Python 앱 = VERSION (pyproject.toml 옆)
 
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
   existsSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   writeFileSync,
 } from 'node:fs';
@@ -504,28 +506,50 @@ function cmdHotfix() {
   });
 }
 
-// 모노레포 앱 전체(apps/*/VERSION)에 같은 버전 기록 — 앱은 같은 태그로 함께 릴리스된다.
-// pyproject.toml 의 version 은 건드리지 않는다 — uv.lock 이 워크스페이스 멤버 버전을 기록해 lock 이 어긋난다.
-export function appVersionFiles(root = 'apps') {
-  if (!existsSync(root)) return [];
+// 앱 버전 파일 — 모노레포 앱 전체(apps/*)에 같은 버전 기록 (앱은 같은 태그로 함께 릴리스된다).
+// apps/ 가 없는 단독 앱 레포 = 루트 하나.
+//   Node   = package.json#version
+//   Python = VERSION — pyproject.toml 의 version 은 건드리지 않는다 (uv.lock 이 워크스페이스 멤버 버전을 기록해 lock 이 어긋난다)
+export function appVersionFiles(root = 'apps', rootDir = '.') {
+  const pick = (dir) => {
+    if (existsSync(join(dir, 'package.json')))
+      return { kind: 'package', file: join(dir, 'package.json') };
+    if (existsSync(join(dir, 'pyproject.toml')))
+      return { kind: 'version', file: join(dir, 'VERSION') };
+    return null;
+  };
+  if (!existsSync(root)) return [pick(rootDir)].filter(Boolean);
   return readdirSync(root, { withFileTypes: true })
     .filter((d) => d.isDirectory())
-    .filter(
-      (d) =>
-        existsSync(join(root, d.name, 'pyproject.toml')) ||
-        existsSync(join(root, d.name, 'package.json')),
-    )
-    .map((d) => join(root, d.name, 'VERSION'))
-    .sort();
+    .map((d) => pick(join(root, d.name)))
+    .filter(Boolean)
+    .sort((a, b) => a.file.localeCompare(b.file));
+}
+
+export function writeVersion({ kind, file }, version) {
+  if (kind === 'version') {
+    writeFileSync(file, `${version}\n`);
+    return;
+  }
+  const { name, ...rest } = JSON.parse(readFileSync(file, 'utf8'));
+  delete rest.version;
+  writeFileSync(
+    file,
+    `${JSON.stringify({ name, version, ...rest }, null, 2)}\n`,
+  );
 }
 
 function cmdSetVersion(args) {
   const version = args[0];
   if (!/^\d+\.\d+\.\d+$/.test(version ?? ''))
     throw new Error(`invalid version: ${version}`);
-  const files = appVersionFiles();
-  if (files.length === 0) throw new Error('apps/*/pyproject.toml 없음');
-  for (const file of files) writeFileSync(file, `${version}\n`);
+  const targets = appVersionFiles();
+  if (targets.length === 0)
+    throw new Error('apps/* 또는 루트에 package.json / pyproject.toml 없음');
+  for (const target of targets) {
+    writeVersion(target, version);
+    console.log(target.file);
+  }
 }
 
 function main() {

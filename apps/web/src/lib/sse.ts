@@ -4,10 +4,6 @@ export interface RawSseMessage {
   data: string;
 }
 
-/**
- * Parses an HTTP `text/event-stream` ReadableStream into SSE messages.
- * Handles arbitrary UTF-8 chunk boundaries, CRLF/LF line endings, comments, and multi-line data.
- */
 export async function* parseSseStream(
   stream: ReadableStream<Uint8Array>,
 ): AsyncGenerator<RawSseMessage> {

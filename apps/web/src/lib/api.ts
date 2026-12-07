@@ -2,16 +2,24 @@ import { parseSseStream } from './sse';
 import type {
   AgentEvent,
   AgentOut,
-  DeletedSessionOut,
-  ErrorResponse,
   HealthOut,
   Page,
   RunEventOut,
   RunOut,
   RunRequest,
   SessionOut,
-  StandardResponse,
 } from './types';
+
+interface StandardResponse<T> {
+  data: T;
+}
+
+interface ErrorResponse {
+  statusCode: number;
+  message: string;
+  systemMessage: string | string[] | null;
+  code: string;
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -37,9 +45,8 @@ export class ApiError extends Error {
   }
 }
 
-export function resolveApiBaseUrl(configured?: string): string {
-  const raw = configured ?? import.meta.env.VITE_API_BASE_URL ?? '';
-  return raw.trim().replace(/\/+$/, '');
+export function resolveApiBaseUrl(): string {
+  return (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
 }
 
 export function buildApiUrl(path: string, baseUrl = resolveApiBaseUrl()): string {
@@ -67,13 +74,8 @@ async function parseErrorResponse(response: Response): Promise<ApiError> {
   }
 }
 
-async function requestJson<T>(
-  path: string,
-  init?: RequestInit,
-  fetchImpl: typeof fetch = fetch,
-  baseUrl?: string,
-): Promise<T> {
-  const response = await fetchImpl(buildApiUrl(path, baseUrl), {
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(buildApiUrl(path), {
     ...init,
     headers: {
       Accept: 'application/json',
@@ -88,63 +90,36 @@ async function requestJson<T>(
   return envelope.data;
 }
 
-export function getHealth(fetchImpl?: typeof fetch, baseUrl?: string): Promise<HealthOut> {
-  return requestJson<HealthOut>('/v1/health', undefined, fetchImpl, baseUrl);
+export function getHealth(): Promise<HealthOut> {
+  return requestJson<HealthOut>('/v1/health');
 }
 
-export function listAgents(fetchImpl?: typeof fetch, baseUrl?: string): Promise<AgentOut[]> {
-  return requestJson<AgentOut[]>('/v1/agents', undefined, fetchImpl, baseUrl);
+export function listAgents(): Promise<AgentOut[]> {
+  return requestJson<AgentOut[]>('/v1/agents');
 }
 
 export function listSessions(
   params: { page?: number; limit?: number; agent?: string } = {},
-  fetchImpl?: typeof fetch,
-  baseUrl?: string,
 ): Promise<Page<SessionOut>> {
   const qs = new URLSearchParams();
   if (params.page !== undefined) qs.set('page', String(params.page));
   if (params.limit !== undefined) qs.set('limit', String(params.limit));
   if (params.agent) qs.set('agent', params.agent);
   const query = qs.toString();
-  return requestJson<Page<SessionOut>>(
-    query ? `/v1/sessions?${query}` : '/v1/sessions',
-    undefined,
-    fetchImpl,
-    baseUrl,
-  );
+  return requestJson<Page<SessionOut>>(query ? `/v1/sessions?${query}` : '/v1/sessions');
 }
 
-export function getSession(
-  sessionId: string,
-  fetchImpl?: typeof fetch,
-  baseUrl?: string,
-): Promise<SessionOut> {
-  return requestJson<SessionOut>(
-    `/v1/sessions/${encodeURIComponent(sessionId)}`,
-    undefined,
-    fetchImpl,
-    baseUrl,
-  );
+export function getSession(sessionId: string): Promise<SessionOut> {
+  return requestJson<SessionOut>(`/v1/sessions/${encodeURIComponent(sessionId)}`);
 }
 
-export function deleteSession(
-  sessionId: string,
-  fetchImpl?: typeof fetch,
-  baseUrl?: string,
-): Promise<DeletedSessionOut> {
-  return requestJson<DeletedSessionOut>(
-    `/v1/sessions/${encodeURIComponent(sessionId)}`,
-    { method: 'DELETE' },
-    fetchImpl,
-    baseUrl,
-  );
+export async function deleteSession(sessionId: string): Promise<void> {
+  await requestJson(`/v1/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
 }
 
 export function listSessionRuns(
   sessionId: string,
   params: { page?: number; limit?: number } = {},
-  fetchImpl?: typeof fetch,
-  baseUrl?: string,
 ): Promise<Page<RunOut>> {
   const qs = new URLSearchParams();
   if (params.page !== undefined) qs.set('page', String(params.page));
@@ -154,36 +129,15 @@ export function listSessionRuns(
     query
       ? `/v1/sessions/${encodeURIComponent(sessionId)}/runs?${query}`
       : `/v1/sessions/${encodeURIComponent(sessionId)}/runs`,
-    undefined,
-    fetchImpl,
-    baseUrl,
   );
 }
 
-export function getRun(
-  runId: string,
-  fetchImpl?: typeof fetch,
-  baseUrl?: string,
-): Promise<RunOut> {
-  return requestJson<RunOut>(
-    `/v1/runs/${encodeURIComponent(runId)}`,
-    undefined,
-    fetchImpl,
-    baseUrl,
-  );
+export function getRun(runId: string): Promise<RunOut> {
+  return requestJson<RunOut>(`/v1/runs/${encodeURIComponent(runId)}`);
 }
 
-export function listRunEvents(
-  runId: string,
-  fetchImpl?: typeof fetch,
-  baseUrl?: string,
-): Promise<RunEventOut[]> {
-  return requestJson<RunEventOut[]>(
-    `/v1/runs/${encodeURIComponent(runId)}/events`,
-    undefined,
-    fetchImpl,
-    baseUrl,
-  );
+export function listRunEvents(runId: string): Promise<RunEventOut[]> {
+  return requestJson<RunEventOut[]>(`/v1/runs/${encodeURIComponent(runId)}/events`);
 }
 
 export interface StreamRunHeaders {
@@ -199,27 +153,21 @@ export async function streamAgentRun(
     signal?: AbortSignal;
     onHeaders?: (headers: StreamRunHeaders) => void;
     onEvent: (event: AgentEvent) => void;
-    fetchImpl?: typeof fetch;
-    baseUrl?: string;
   },
 ): Promise<StreamRunHeaders> {
-  const fetchImpl = options.fetchImpl ?? fetch;
   const payload: Record<string, unknown> = { input: body.input };
   if (body.session_id) payload.session_id = body.session_id;
   if (body.backend) payload.backend = body.backend;
 
-  const response = await fetchImpl(
-    buildApiUrl(`/v1/agents/${encodeURIComponent(agentName)}/runs`, options.baseUrl),
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-      },
-      body: JSON.stringify(payload),
-      signal: options.signal,
+  const response = await fetch(buildApiUrl(`/v1/agents/${encodeURIComponent(agentName)}/runs`), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
     },
-  );
+    body: JSON.stringify(payload),
+    signal: options.signal,
+  });
 
   if (!response.ok) {
     throw await parseErrorResponse(response);

@@ -50,12 +50,11 @@ function writeSessionIdToUrl(sessionId: string | null): void {
 }
 
 export function App() {
-  const [health, setHealth] = useState<HealthOut | null>(null);
-  const [healthError, setHealthError] = useState(false);
+  const [health, setHealth] = useState<HealthOut | 'loading' | 'offline'>('loading');
 
   const [agents, setAgents] = useState<AgentOut[]>([]);
-  const [selectedAgentName, setSelectedAgentName] = useState('');
-  const [selectedBackend, setSelectedBackend] = useState('messages');
+  const [draftAgent, setDraftAgent] = useState('');
+  const [draftBackend, setDraftBackend] = useState('messages');
 
   const [sessions, setSessions] = useState<SessionOut[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
@@ -82,6 +81,8 @@ export function App() {
   const agentFilterRef = useRef(agentFilter);
   agentFilterRef.current = agentFilter;
 
+  const effectiveAgentName = activeSession?.agent ?? draftAgent;
+  const effectiveBackend = activeSession?.backend ?? draftBackend;
   const isStreaming = liveRun?.status === 'running';
   const liveRunId = liveRun?.runId ?? null;
 
@@ -98,12 +99,9 @@ export function App() {
 
   const refreshHealth = useCallback(async () => {
     try {
-      const next = await getHealth();
-      setHealth(next);
-      setHealthError(false);
+      setHealth(await getHealth());
     } catch {
-      setHealth(null);
-      setHealthError(true);
+      setHealth('offline');
     }
   }, []);
 
@@ -136,8 +134,6 @@ export function App() {
     async (session: SessionOut) => {
       const seq = ++sessionLoadSeqRef.current;
       setActiveSession(session);
-      setSelectedAgentName(session.agent);
-      setSelectedBackend(session.backend);
       setLiveRun(null);
       setSelectedRunId(null);
       setRunsLoading(true);
@@ -175,19 +171,14 @@ export function App() {
       ]);
       if (cancelled) return;
 
-      if (healthRes.status === 'fulfilled') {
-        setHealth(healthRes.value);
-        setHealthError(false);
-      } else {
-        setHealthError(true);
-      }
+      setHealth(healthRes.status === 'fulfilled' ? healthRes.value : 'offline');
 
       if (agentsRes.status === 'fulfilled') {
         const list = agentsRes.value;
         setAgents(list);
         if (list[0]) {
-          setSelectedAgentName(list[0].name);
-          setSelectedBackend(list[0].default_backend);
+          setDraftAgent(list[0].name);
+          setDraftBackend(list[0].default_backend);
         }
       } else {
         reportError(agentsRes.reason, '에이전트 목록을 불러오지 못했습니다.');
@@ -265,13 +256,13 @@ export function App() {
 
   const handleSelectAgent = useCallback(
     (name: string) => {
-      setSelectedAgentName(name);
+      setDraftAgent(name);
       const spec = agents.find((a) => a.name === name);
-      if (spec && !spec.backends.includes(selectedBackend)) {
-        setSelectedBackend(spec.default_backend);
+      if (spec && !spec.backends.includes(draftBackend)) {
+        setDraftBackend(spec.default_backend);
       }
     },
-    [agents, selectedBackend],
+    [agents, draftBackend],
   );
 
   const handleNewSession = useCallback(() => {
@@ -285,15 +276,7 @@ export function App() {
     setSelectedRunId(null);
     setBannerError(null);
     writeSessionIdToUrl(null);
-
-    const validAgent = agents.find((a) => a.name === selectedAgentName) ?? agents[0] ?? null;
-    if (validAgent) {
-      setSelectedAgentName(validAgent.name);
-      if (!validAgent.backends.includes(selectedBackend)) {
-        setSelectedBackend(validAgent.default_backend);
-      }
-    }
-  }, [agents, selectedAgentName, selectedBackend]);
+  }, []);
 
   const handleSelectSession = useCallback(
     (session: SessionOut) => {
@@ -336,7 +319,7 @@ export function App() {
 
   const handleSend = useCallback(
     async (prompt: string) => {
-      if (!selectedAgentName || isStreaming || reconciling) return;
+      if (!effectiveAgentName || isStreaming || reconciling) return;
       setBannerError(null);
 
       const controller = new AbortController();
@@ -357,11 +340,11 @@ export function App() {
 
       try {
         await streamAgentRun(
-          selectedAgentName,
+          effectiveAgentName,
           {
             input: prompt,
             session_id: currentSessionId,
-            backend: currentSessionId ? undefined : selectedBackend,
+            backend: currentSessionId ? undefined : effectiveBackend,
           },
           {
             signal: controller.signal,
@@ -482,15 +465,13 @@ export function App() {
             }
 
             if (sessionLoadSeqRef.current === runSeq) {
-              try {
-                const [sessionInfo, runsPage] = await Promise.all([
-                  getSession(resolvedSessionId),
-                  listSessionRuns(resolvedSessionId, { page: 1, limit: 100 }),
-                ]);
-                if (sessionLoadSeqRef.current === runSeq) {
+              await Promise.all([
+                getSession(resolvedSessionId),
+                listSessionRuns(resolvedSessionId, { page: 1, limit: 100 }),
+              ])
+                .then(([sessionInfo, runsPage]) => {
+                  if (sessionLoadSeqRef.current !== runSeq) return;
                   setActiveSession(sessionInfo);
-                  setSelectedAgentName(sessionInfo.agent);
-                  setSelectedBackend(sessionInfo.backend);
                   const chronological = [...runsPage.items].reverse();
                   const matchingRow = resolvedRunId
                     ? chronological.find((r) => r.id === resolvedRunId)
@@ -500,7 +481,6 @@ export function App() {
                     matchingRow.status === 'running' &&
                     (streamAborted || !sawTerminalEvent)
                   ) {
-                    // Server is still finishing R4a cleanup: keep earlier runs + cancelled liveRun
                     setRuns(chronological.filter((r) => r.id !== resolvedRunId));
                   } else {
                     setRuns(chronological);
@@ -509,10 +489,8 @@ export function App() {
                       setSelectedRunId(resolvedRunId);
                     }
                   }
-                }
-              } catch {
-                // Keep liveRun visible if reconciliation fetch fails transiently
-              }
+                })
+                .catch(() => {});
             }
           } finally {
             if (sessionLoadSeqRef.current === runSeq) {
@@ -525,20 +503,20 @@ export function App() {
     },
     [
       activeSession?.id,
+      effectiveAgentName,
+      effectiveBackend,
       isStreaming,
       liveRun?.sessionId,
       reconciling,
       refreshSessions,
       reportError,
-      selectedAgentName,
-      selectedBackend,
       selectedRunId,
     ],
   );
 
   const selectedAgent = useMemo(
-    () => agents.find((a) => a.name === selectedAgentName) ?? agents[0] ?? null,
-    [agents, selectedAgentName],
+    () => agents.find((a) => a.name === effectiveAgentName) ?? agents[0] ?? null,
+    [agents, effectiveAgentName],
   );
 
   const errorMessagesByRunId = useMemo(() => {
@@ -552,20 +530,30 @@ export function App() {
     return map;
   }, [eventsByRunId]);
 
+  const liveRunEvents = liveRun?.events ?? null;
+  const liveRunStatus = liveRun?.status;
+  const liveRunErrorCode = liveRun?.errorCode ?? null;
+  const liveRunErrorMessage = liveRun?.errorMessage ?? null;
+
+  const liveInspection = useMemo(() => {
+    if (!liveRunId || !liveRunEvents) return null;
+    return buildRunInspection(liveRunId, liveRunEvents, null, {
+      status: liveRunStatus,
+      errorCode: liveRunErrorCode,
+      errorMessage: liveRunErrorMessage,
+    });
+  }, [liveRunId, liveRunEvents, liveRunStatus, liveRunErrorCode, liveRunErrorMessage]);
+
   const activeInspection = useMemo(() => {
     if (!selectedRunId) return null;
-    if (liveRun && selectedRunId === liveRun.runId) {
-      return buildRunInspection(liveRun.runId, liveRun.events, null, {
-        status: liveRun.status,
-        errorCode: liveRun.errorCode,
-        errorMessage: liveRun.errorMessage,
-      });
+    if (liveRunId && selectedRunId === liveRunId) {
+      return liveInspection;
     }
     const runMeta = runs.find((r) => r.id === selectedRunId) ?? null;
     const storedEvents = eventsByRunId[selectedRunId] ?? [];
     if (!runMeta && storedEvents.length === 0) return null;
     return buildRunInspection(selectedRunId, storedEvents, runMeta);
-  }, [eventsByRunId, liveRun, runs, selectedRunId]);
+  }, [eventsByRunId, liveInspection, liveRunId, runs, selectedRunId]);
 
   const handleSelectRunForInspect = useCallback((runId: string) => {
     setSelectedRunId(runId);
@@ -593,15 +581,14 @@ export function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         <HeaderBar
           agents={agents}
-          selectedAgentName={selectedAgentName}
-          selectedBackend={selectedBackend}
+          selectedAgentName={effectiveAgentName}
+          selectedBackend={effectiveBackend}
           activeSession={activeSession}
           isStreaming={isStreaming}
           health={health}
-          healthError={healthError}
           inspectorOpen={inspectorOpen}
           onSelectAgent={handleSelectAgent}
-          onSelectBackend={setSelectedBackend}
+          onSelectBackend={setDraftBackend}
           onRefreshHealth={() => void refreshHealth()}
           onToggleSidebar={() => setMobileSidebarOpen((v) => !v)}
           onToggleInspector={() => setInspectorOpen((v) => !v)}
@@ -630,6 +617,7 @@ export function App() {
               agent={selectedAgent}
               runs={runs}
               liveRun={liveRun}
+              liveInspection={liveInspection}
               loadingRuns={runsLoading}
               selectedRunId={selectedRunId}
               errorMessagesByRunId={errorMessagesByRunId}
@@ -638,9 +626,9 @@ export function App() {
             />
 
             <Composer
-              disabled={!selectedAgentName || reconciling}
+              disabled={!effectiveAgentName || reconciling}
               isStreaming={isStreaming}
-              agentName={selectedAgentName}
+              agentName={effectiveAgentName}
               onSend={(prompt) => void handleSend(prompt)}
               onStop={handleStop}
             />

@@ -14,7 +14,7 @@ import {
 import { useEffect, useRef } from 'react';
 
 import { formatDuration, formatTokens, statusLabel } from '../lib/format';
-import { buildRunInspection, type LiveRunState } from '../lib/timeline';
+import type { LiveRunState, RunInspection } from '../lib/timeline';
 import type { AgentOut, RunOut, RunStatus } from '../lib/types';
 import { MarkdownContent } from './MarkdownContent';
 
@@ -28,6 +28,7 @@ interface ChatTimelineProps {
   agent: AgentOut | null;
   runs: RunOut[];
   liveRun: LiveRunState | null;
+  liveInspection: RunInspection | null;
   loadingRuns: boolean;
   selectedRunId: string | null;
   errorMessagesByRunId: Record<string, string>;
@@ -206,6 +207,7 @@ export function ChatTimeline({
   agent,
   runs,
   liveRun,
+  liveInspection,
   loadingRuns,
   selectedRunId,
   errorMessagesByRunId,
@@ -213,14 +215,6 @@ export function ChatTimeline({
   onPickPrompt,
 }: ChatTimelineProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
-
-  const liveInspection = liveRun
-    ? buildRunInspection(liveRun.runId, liveRun.events, null, {
-        status: liveRun.status,
-        errorCode: liveRun.errorCode,
-        errorMessage: liveRun.errorMessage,
-      })
-    : null;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });

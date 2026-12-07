@@ -54,11 +54,7 @@ class AgentRunService:
         self._db = db
         self._runner = runner
         self.agents = dict(agents)
-        self._default_backend = default_backend
-
-    @property
-    def default_backend(self) -> str:
-        return self._default_backend
+        self.default_backend = default_backend
 
     @property
     def available_backends(self) -> list[str]:
@@ -87,16 +83,14 @@ class AgentRunService:
                     )
                 backend = row.backend
                 session_id = row.id
-                if backend not in self._runner.backend_names:
-                    raise AppError(
-                        400, "BACKEND_NOT_AVAILABLE", "사용할 수 없는 백엔드입니다.", backend
-                    )
             else:
-                backend = request.backend or self._default_backend
-                if backend not in self._runner.backend_names:
-                    raise AppError(
-                        400, "BACKEND_NOT_AVAILABLE", "사용할 수 없는 백엔드입니다.", backend
-                    )
+                backend = request.backend or self.default_backend
+                session_id = ""
+            if backend not in self._runner.backend_names:
+                raise AppError(
+                    400, "BACKEND_NOT_AVAILABLE", "사용할 수 없는 백엔드입니다.", backend
+                )
+            if not session_id:
                 title = request.input.strip()[:50] or request.input[:50]
                 row = AgentSession(agent=spec.name, backend=backend, title=title)
                 session.add(row)

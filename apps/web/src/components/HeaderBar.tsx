@@ -9,8 +9,7 @@ interface HeaderBarProps {
   selectedBackend: string;
   activeSession: SessionOut | null;
   isStreaming: boolean;
-  health: HealthOut | null;
-  healthError: boolean;
+  health: HealthOut | 'loading' | 'offline';
   inspectorOpen: boolean;
   onSelectAgent: (name: string) => void;
   onSelectBackend: (backend: string) => void;
@@ -26,7 +25,6 @@ export function HeaderBar({
   activeSession,
   isStreaming,
   health,
-  healthError,
   inspectorOpen,
   onSelectAgent,
   onSelectBackend,
@@ -129,19 +127,19 @@ export function HeaderBar({
         >
           <span
             className={`h-2 w-2 rounded-full ${
-              healthError
+              health === 'offline'
                 ? 'bg-red-500'
-                : health?.db === 'up'
+                : health !== 'loading' && health.db === 'up'
                   ? 'bg-emerald-400'
                   : 'bg-amber-400'
             }`}
           />
           <span className="hidden sm:inline">
-            {healthError
+            {health === 'offline'
               ? 'API 오프라인'
-              : health
-                ? `API v${health.version}`
-                : '확인 중'}
+              : health === 'loading'
+                ? '확인 중'
+                : `API v${health.version}`}
           </span>
           <RefreshCw className="h-3 w-3 text-zinc-500" />
         </button>

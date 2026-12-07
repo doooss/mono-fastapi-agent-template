@@ -2,11 +2,11 @@ name: Production Release
 
 # OPTIONAL — vars.RELEASE_ENABLED == 'true' 일 때만 동작.
 # 수동 실행 (Actions UI "Run workflow" 또는 `gh workflow run prod-release.yml -f bump=minor`).
-#   1. 최신 canary(= sandbox 검증본) 커밋 위에 release 커밋(apps/*/VERSION) 생성
+#   1. 최신 canary(= sandbox 검증본) 커밋 위에 release 커밋(앱 버전 파일 — package.json#version · VERSION) 생성
 #   2. vX.Y.Z 태그 + GitHub Release(latest) — 노트 = 직전 stable 이후 전체 변경
 #   3. main 을 release 커밋으로 force-with-lease push
 #   4. 쌓인 canary pre-release / 태그 제거
-#   5. (vars.DEPLOY_ENABLED) vX.Y.Z 기준 이미지 빌드 → prod 배포
+#   5. (vars.DEPLOY_ENABLED) vX.Y.Z 기준 prod 배포 (_deploy.yml — 스택별 빌드 · 배포)
 #
 # main 에만 있는 핫픽스 커밋이 develop 에 없으면 force push 로 유실되므로 release.mjs 가 차단한다.
 # 같은 patch 가 develop 에 cherry-pick 돼 있으면 통과. 유실돼도 되는 커밋이면 skip_main_check 로 우회.
@@ -40,7 +40,6 @@ concurrency:
 
 permissions:
   contents: write
-  packages: write
 
 jobs:
   release:
@@ -53,13 +52,13 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
           token: ${{ secrets.RELEASE_TOKEN || github.token }}
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -84,8 +83,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --detach "$BASE_SHA"
-          node .github/scripts/release.mjs set-version "$VERSION"
-          git add apps/*/VERSION
+          # set-version = 기록한 앱 버전 파일 경로 출력 (package.json · VERSION — 새 파일일 수 있어 -a 대신 add)
+          node .github/scripts/release.mjs set-version "$VERSION" | xargs git add --
           git commit -m "chore(release): $TAG [skip ci]"
           git tag -a "$TAG" -m "$TAG"
           git push --force-with-lease="main:$(git rev-parse origin/main)" origin HEAD:refs/heads/main
@@ -110,6 +109,10 @@ jobs:
   deploy:
     needs: release
     if: needs.release.outputs.skip == 'false' && vars.DEPLOY_ENABLED == 'true'
+    # _deploy.yml 이 쓰는 권한 (컨테이너 이미지 → GHCR push). _deploy.yml 이 자기 permissions 로 더 좁힐 수 있다
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/_deploy.yml
     with:
       environment: prod

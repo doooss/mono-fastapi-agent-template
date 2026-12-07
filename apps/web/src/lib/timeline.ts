@@ -31,7 +31,7 @@ export interface SubagentActivity {
   seq: number;
 }
 
-export interface TurnActivity {
+interface TurnActivity {
   agent: string;
   turn: number;
   model: string;
@@ -41,7 +41,7 @@ export interface TurnActivity {
   seq: number;
 }
 
-export interface ContextNotice {
+interface ContextNotice {
   seq: number;
   agent: string;
   kind: 'compacted' | 'edited';
@@ -71,9 +71,7 @@ export interface LiveRunState {
   sessionId: string | null;
   prompt: string;
   status: RunStatus;
-  /** Latest non-empty main-agent turn text while streaming, or final output on completion. */
   displayOutput: string;
-  /** Current main turn buffer (reset on each main turn.started). */
   currentMainTurnText: string;
   errorCode: string | null;
   errorMessage: string | null;
@@ -143,10 +141,6 @@ export function applyLiveEvent(state: LiveRunState, event: AgentEvent): LiveRunS
   };
 }
 
-/**
- * Normalizes persisted `GET /v1/runs/{run_id}/events` rows back into `AgentEvent` objects
- * so historical replays and live SSE runs share one inspector model.
- */
 export function normalizeStoredEvents(runId: string, rows: RunEventOut[]): AgentEvent[] {
   return rows.map((row) => ({
     ...row.payload,

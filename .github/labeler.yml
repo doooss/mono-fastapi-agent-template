@@ -1,6 +1,7 @@
-# actions/labeler v5 — 변경 경로 기반 PR 라벨 (pr-automation.yml).
+# actions/labeler v7 — 변경 경로 기반 PR 라벨 (pr-automation.yml).
 # type 라벨(type: feat 등)은 PR 제목에서 별도 부착.
 
+# ─── 프로젝트별 — 앱 · 패키지 · 스택 라벨 ───
 'app: api':
   - changed-files:
       - any-glob-to-any-file: apps/api/**
@@ -21,18 +22,15 @@
   - changed-files:
       - any-glob-to-any-file: apps/*/migrations/**
 
-'spec':
+'dependencies':
   - changed-files:
-      - any-glob-to-any-file: docs/specs/**
+      - any-glob-to-any-file:
+          - uv.lock
+          - '**/pyproject.toml'
+          - '**/package.json'
+          - '**/pnpm-lock.yaml'
 
-'adr':
-  - changed-files:
-      - any-glob-to-any-file: docs/adr/**
-
-'agent-work':
-  - changed-files:
-      - any-glob-to-any-file: agent-work/**
-
+# ─── 공용 (전 템플릿 동일 — common-agent-template 이 원본) ───
 'ci':
   - changed-files:
       - any-glob-to-any-file:
@@ -43,13 +41,7 @@
   - changed-files:
       - any-glob-to-any-file:
           - '**/README.md'
-          - docs/*.md
+          - docs/**
           - .claude/**
-
-'dependencies':
-  - changed-files:
-      - any-glob-to-any-file:
-          - uv.lock
-          - '**/pyproject.toml'
-          - '**/package.json'
-          - '**/pnpm-lock.yaml'
+          - AGENTS.md
+          - CLAUDE.md

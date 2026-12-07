@@ -80,7 +80,6 @@ describe('timeline state and inspection', () => {
     expect(live.status).toBe('completed');
     expect(live.sessionId).toBe('sess1');
     expect(live.displayOutput).toBe('최종 답변');
-    // text.delta is excluded from live.events just like DB persistence
     expect(live.events.some((e) => e.type === 'text.delta')).toBe(false);
 
     const inspection = buildRunInspection('run1', live.events);

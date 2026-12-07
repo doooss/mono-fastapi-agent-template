@@ -1,38 +1,16 @@
-export type BackendName = 'messages' | 'agent_sdk' | 'managed';
-
 export type StopReason = 'end_turn' | 'max_turns' | 'refusal' | 'budget' | 'cancelled';
 
 export type RunStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 
-export interface StandardResponse<T> {
-  data: T;
-  statusCode: number;
-  statusMessage: string;
-  spendTime: string;
-}
-
-export interface ErrorResponse {
-  statusCode: number;
-  statusMessage: string;
-  message: string;
-  systemMessage: string | string[] | null;
-  code: string;
-  data: unknown;
-  path: string;
-  timestamp: string;
-}
-
-export interface Pagination {
-  total: number;
-  page: number;
-  limit: number;
-  totalPages: number;
-  isLast: boolean;
-}
-
 export interface Page<T> {
   items: T[];
-  pagination: Pagination;
+  pagination: {
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+    isLast: boolean;
+  };
 }
 
 export interface HealthOut {
@@ -58,11 +36,6 @@ export interface SessionOut {
   title: string;
   created_at: string;
   updated_at: string;
-}
-
-export interface DeletedSessionOut {
-  id: string;
-  deleted: boolean;
 }
 
 export interface RunRequest {
