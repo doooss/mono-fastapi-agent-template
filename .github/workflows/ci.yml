@@ -1,11 +1,13 @@
 name: CI
 
 # 모든 push / PR 에서 실행. 설정 없이 동작한다 (secret 불필요).
-#   commits : 커밋 단위 감사 — Conventional Commits · Refs/Spec/ADR footer · done task 출고 게이트
+#   commits : 커밋 단위 감사 — Conventional Commits 형식 · docs/ci type 커밋의 배포 산출물 변경
 #             (.github/scripts/commit-audit.mjs). 결과 표 = Actions 실행 요약(Summary).
-#             vars.COMMIT_AUDIT_STRICT == 'true' 이면 warning 도 실패.
-#   scripts : .github/scripts · scripts 단위 테스트 (릴리스 · PR 본문 · 커밋 감사 · agent-work 도구)
-#   verify  : uv sync --locked → check-types (mypy) → lint (ruff) → test → test:e2e
+#             vars.COMMIT_AUDIT_STRICT == 'true' 이면 warning 도 실패. PR 은 diff 공백 오류도 검사.
+#   scripts : .github/scripts · scripts 단위 테스트 (릴리스 · PR 본문 · 커밋 감사 · 프로젝트 도구)
+#   verify  : 프로젝트별 검사 — 이 파일 맨 아래 job
+#
+# commits · scripts job 은 전 템플릿 공용 (common-agent-template 이 원본). verify job 만 프로젝트별로 바꾼다.
 
 on:
   push:
@@ -30,11 +32,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -44,30 +47,41 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: node .github/scripts/commit-audit.mjs --event
 
+      - name: Whitespace errors (PR diff)
+        if: github.event_name == 'pull_request'
+        # pull_request 는 테스트 머지 커밋을 checkout — 첫 부모 = base
+        run: git diff --check --no-ext-diff --no-textconv HEAD^1 HEAD --
+
   scripts:
     name: CI scripts test
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
       - run: node --test ".github/scripts/*.test.mjs" "scripts/*.test.mjs"
 
+  # ─── 프로젝트별 ───────────────────────────────────────────────
+  # verify : uv sync --locked → check-types (mypy) → lint (ruff) → test → test:e2e
   verify:
     name: Verify (types / lint / test / e2e)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-
-      # uv = the version that wrote uv.lock (bump together with docker/api.Dockerfile); Python = .python-version
-      - uses: astral-sh/setup-uv@v10
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: '0.9.26'
+          persist-credentials: false
+
+      # uv = the version that wrote uv.lock (bump together with docker/api.Dockerfile + uv_build bounds); Python = .python-version
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.13'
           enable-cache: true
 
       - name: Install

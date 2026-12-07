@@ -1,0 +1,13 @@
+# GitHub Actions 버전 갱신 — 워크플로우의 action 은 커밋 SHA 로 고정한다 (`uses: owner/repo@<sha> # vX.Y.Z`).
+# Dependabot 이 SHA 와 버전 주석을 함께 올리는 PR 을 만든다.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ['*']
+    commit-message:
+      prefix: ci

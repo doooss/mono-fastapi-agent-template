@@ -1,7 +1,7 @@
 # Agent runtime
 
 `packages/agent-core` · 에이전트 spec(`apps/api/src/api/modules/agents/registry.py`) · 도구에 적용.
-구조와 백엔드별 매핑 → [flows/agent-run.md](../../docs/specs/flows/agent-run.md).
+이벤트 계약 = `agent_core/events.py`, 백엔드별 매핑 = `agent_core/backends/*` · `packages/agent-core/tests/test_backends.py`.
 
 ## 불변조건 (세 백엔드 출력이 같은 이유)
 

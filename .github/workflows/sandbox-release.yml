@@ -17,7 +17,6 @@ concurrency:
 
 permissions:
   contents: write
-  packages: write
 
 jobs:
   prerelease:
@@ -30,13 +29,13 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
           token: ${{ secrets.RELEASE_TOKEN || github.token }}
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -68,6 +67,10 @@ jobs:
   deploy:
     needs: prerelease
     if: needs.prerelease.outputs.deploy == 'true' && vars.DEPLOY_ENABLED == 'true'
+    # _deploy.yml 이 쓰는 권한 (컨테이너 이미지 → GHCR push). _deploy.yml 이 자기 permissions 로 더 좁힐 수 있다
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/_deploy.yml
     with:
       environment: sandbox
