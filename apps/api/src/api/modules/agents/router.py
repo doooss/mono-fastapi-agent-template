@@ -1,10 +1,17 @@
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sse_starlette import EventSourceResponse, ServerSentEvent
 
-from api.modules.agents.schemas import AgentOut, RunEventOut, RunOut, RunRequest
+from api.modules.agents.schemas import (
+    AgentOut,
+    DeletedSessionOut,
+    RunEventOut,
+    RunOut,
+    RunRequest,
+    SessionOut,
+)
 from api.modules.agents.service import AgentRunService
 from fastapi_common import Page, PageQuery, StandardResponse, ok, page_query
 
@@ -29,10 +36,37 @@ async def list_agents(service: Service) -> StandardResponse[list[AgentOut]]:
                 model=spec.model,
                 tools=[t.name for t in spec.tools],
                 subagents=[s.name for s in spec.subagents],
+                default_backend=service.default_backend,
+                backends=service.available_backends,
             )
             for spec in service.agents.values()
         ]
     )
+
+
+@router.get("/sessions")
+async def list_sessions(
+    service: Service,
+    query: Annotated[PageQuery, Depends(page_query)],
+    agent: Annotated[str | None, Query(max_length=48)] = None,
+) -> StandardResponse[Page[SessionOut]]:
+    page = await service.list_sessions(query, agent=agent)
+    return ok(
+        Page[SessionOut](
+            items=[SessionOut.model_validate(s) for s in page.items], pagination=page.pagination
+        )
+    )
+
+
+@router.get("/sessions/{session_id}")
+async def get_session(session_id: str, service: Service) -> StandardResponse[SessionOut]:
+    return ok(SessionOut.model_validate(await service.get_session(session_id)))
+
+
+@router.delete("/sessions/{session_id}")
+async def delete_session(session_id: str, service: Service) -> StandardResponse[DeletedSessionOut]:
+    await service.delete_session(session_id)
+    return ok(DeletedSessionOut(id=session_id))
 
 
 @router.post(

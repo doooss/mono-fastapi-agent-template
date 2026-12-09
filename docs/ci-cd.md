@@ -13,42 +13,49 @@
 
 변수 = GitHub **Settings → Secrets and variables → Actions → Variables**.
 
+**공용 kit** — 전 템플릿이 같은 PR / CI 기반을 쓴다. 원본 = `common-agent-template/.github`, 동기화 = `sh .github/sync-kit.sh [--check] <대상 저장소>` (common-agent-template 에서 실행).
+
+| 범위 | 파일 |
+| --- | --- |
+| 통째로 공용 | `pr-automation.yml` · `dependabot.yml` · `.github/scripts/{commit-audit,pr-body,release}.mjs` (+ 테스트) |
+| 공용 섹션 | `ci.yml` 의 commits · scripts job (verify job 만 프로젝트별) · `labeler.yml` 의 `# ─── 공용` 아래 |
+| 구조 공용 | `pull_request_template.md` — 헤딩 · 체크박스 동일, `Local checks` 줄만 프로젝트별 |
+| 스택 템플릿 공용 | `sandbox-release` · `prod-release` · `hotfix-release` (배포 방식은 `_deploy.yml` 에서만 다르다) |
+
+action 은 커밋 SHA 로 고정 (`uses: owner/repo@<sha> # vX.Y.Z`) — Dependabot 이 매주 SHA · 버전 주석을 함께 올리는 PR 을 만든다.
+
 ## 1. CI — 커밋 단위 (`ci.yml`)
 
 모든 push / PR. secret 불필요.
 
 | job | 하는 일 |
 | --- | --- |
-| **Commit audit** | 이번 push / PR 의 커밋을 **하나씩** 감사 → 실행 Summary 에 표 (`commit · subject · Refs · Spec · ADR · ship · result`) |
-| CI scripts test | `.github/scripts/*.test.mjs` · `scripts/*.test.mjs` (릴리스 · PR 본문 · 감사 · agent-work 도구, Node 24) |
+| **Commit audit** | 이번 push / PR 의 커밋을 **하나씩** 감사 → 실행 Summary 에 표 (`commit · subject · type · result`). PR 은 diff 공백 오류(`git diff --check`)도 검사 |
+| CI scripts test | `.github/scripts/*.test.mjs` (릴리스 · PR 본문 · 커밋 감사) · `scripts/*.test.mjs` (프로젝트 도구 — 있을 때), Node 24 |
 | Verify | `uv sync --locked` → `check-types` (mypy) → `lint` (ruff) → `test` → `test:e2e` (SQLite 파일 + Alembic) |
+| Verify web | `apps/web` — `pnpm install --frozen-lockfile` → `check-types` (tsc) → `lint` (eslint) → `test` (vitest) → `build` (vite) |
 
-커밋 감사 규칙 ([commit-audit.mjs](../.github/scripts/commit-audit.mjs) · [ship-gate.mjs](../.github/scripts/ship-gate.mjs)):
+커밋 감사 규칙 ([commit-audit.mjs](../.github/scripts/commit-audit.mjs)):
 
 | 수준 | 조건 |
 | --- | --- |
 | error | subject 가 Conventional Commits 아님 (`Revert "…"` 기본 형식 · squash 머지의 ` (#N)` 접미 허용) |
 | error | `docs` / `ci` type 커밋이 배포 산출물을 변경 (삭제 · rename 포함) — 앱 / 패키지 `src` 코드 · `docker/` · `.dockerignore` · `pyproject.toml` · `uv.lock` · `.python-version` · `apps/*/{VERSION,alembic.ini}` · `apps/*/{migrations,public,scripts}/`. 릴리스 · 배포에서 빠지므로 |
-| error | `docs/adr` 에 같은 번호 ADR 2개 — 커밋 tree 와 **PR 머지 결과**(base 에 먼저 들어간 번호와 충돌) 모두 검사 |
-| error | `Spec:` footer 가 `docs/specs/**.md` 가 아니거나 파일 없음 · `ADR:` footer 가 `NNNN` / `none` 이 아니거나 파일 없음 (footer key 는 대소문자 구분, 여러 벌이면 전부 검사) |
-| error | done 으로 들어온 task (`archive/<epic>/done/` 으로 바로 옮긴 것 포함) 의 출고 게이트 위반 — `review: passed (날짜, rounds N)` 아님 · 4 섹션 누락 또는 빈 내용(빈 bullet · 헤더만 / 번호만 있는 표) · `adr` / `spec` 미기재 또는 사유 없는 none (`none — 사유` 그대로 포함) · 사양 / ADR 파일 없음 · page · component 사양 스크린샷 없음 |
-| warning | 코드 변경 커밋(feat / fix / perf / refactor)에 `Refs:` 없음 · agent-work 갱신 없음 · `docs/specs` 갱신도 `Spec:` footer 도 없음 · 사양 `code` 경로가 바뀌었는데 그 사양이 커밋에 없음 (`Spec: pending | none` 이면 생략) · subject 72자 초과 · 이력 섹션 · prod 확인 항목 · 템플릿 자리 표시자 잔존 · 사양 `refs` 가 이 task 가 아님 |
-| skip | 머지 커밋 · 저장소 첫 커밋 · `apps/*/VERSION` 만 바꾼 release 커밋 |
+| warning | subject 72자 초과 |
+| skip | 머지 커밋 · 저장소 첫 커밋 · `apps/*/VERSION` (버전 파일) 만 바꾼 release 커밋 |
 
-CI 는 출고 결과물의 **존재 · 형식**을 본다. 사양 / ADR 이 이번 변경을 제대로 담았는지는 적대적 리뷰 몫이다 (사양 `refs` 가 다른 task 면 warning).
-
-`COMMIT_AUDIT_STRICT=true` → warning 도 실패. 로컬 사전 검사: `uv run poe ship:check` (git index = 다음 커밋 기준 — `git add` 후 실행), 범위 감사: `node .github/scripts/commit-audit.mjs --range main..HEAD`.
+`COMMIT_AUDIT_STRICT=true` → warning 도 실패. 로컬 범위 감사: `node .github/scripts/commit-audit.mjs --range main..HEAD`.
 
 - 감사 범위: PR = base..head 전체 (매 push 마다 다시) · push = before..after. push 감사는 최선 노력 — force push · 기본 브랜치 첫 push 는 마지막 커밋만, 새 브랜치 첫 push 는 다른 원격 브랜치에 없는 커밋만 본다. **빠짐없는 감사는 PR run** (PR 경유 권장).
 - push run 은 취소되지 않는다. PR run 은 새 push 가 이전 run 을 대체.
 - **PR 안의 앞 커밋이 error 면 뒤에 고치는 커밋을 올려도 그 커밋은 계속 error** (커밋 단위 감사). 머지 전 자기 브랜치에서 `git rebase -i` 로 fixup → `git push --force-with-lease`. squash-merge 할 PR 이면 최종 squash 커밋이 기준이 되도록 해당 커밋을 정리.
-- **squash 기본 메시지**: Settings → General → Pull Requests → "Default commit message" 를 **Default message**(커밋 메시지 목록) 로 — PR title 만 쓰면 `Refs` / `Spec` / `ADR` footer 가 사라진다.
+- **squash 기본 메시지**: Settings → General → Pull Requests → "Default commit message" 를 **Default message**(커밋 메시지 목록) 로 — PR title 만 쓰면 커밋 본문(변경 이유)이 사라진다.
 
 ## 2. PR 자동화 (`pr-automation.yml`)
 
 - `## Changes` 의 commits 마커 블록 = 커밋 목록 (type 별 + 커밋 링크). push 마다 갱신.
 - 제목 = `<docs/ci 가 아닌 첫 커밋 subject> +N` (직접 고친 제목은 유지). 손으로 `docs:` / `ci:` 제목을 쓰면 squash 커밋 type 이 그것이 되므로 머지 전 확인. `Why PR?` 체크박스 = 커밋 type 으로 자동 체크.
-- 본문의 `` `경로.md` `` = head 커밋 고정 blob 링크로 변환 (task / spec / ADR 링크).
+- 본문의 `` `경로.md` `` = head 커밋 고정 blob 링크로 변환.
 - 라벨 = 변경 경로 ([labeler.yml](../.github/labeler.yml)) + 제목 type (`type: feat` 등).
 
 ## 3. 릴리스 — 선택 (`RELEASE_ENABLED=true`)
@@ -83,17 +90,19 @@ main 직접 PR 머지 (hotfix) ─► [Hotfix Release] patch 태그 + develop �
 
 | 설정 | 위치 | 기본 |
 | --- | --- | --- |
-| `DEPLOY_APPS` | variable (JSON 배열) | ``["api"]`` |
+| `DEPLOY_APPS` | variable (JSON 배열) | ``["api","web"]`` |
 | `DEPLOY_WEBHOOK_URL` | environment(`sandbox` / `prod`) secret | 없음 = push 까지만 |
 | 승인 게이트 | environment `prod` → required reviewers | 없음 |
 
 수동 재배포 / 롤백: **Actions → Deploy (reusable) → Run workflow** (environment · tag).
-로컬 이미지: `uv run poe docker:build` → `docker run -p 3000:3000 -e ALLOWED_ORIGINS=https://example.com -e DOCS_PASSWORD=<secret> -e ANTHROPIC_API_KEY=<key> api:local` (production 은 앞의 둘 필수, 포트 = `PORT` 기본 3000). 이미지 기본 = SQLite `/app/data` + 기동 시 `alembic upgrade head` (`DB_MIGRATE_ON_START=true`) — 다중 인스턴스 · Postgres 는 `DATABASE_URL` 을 주고 마이그레이션을 배포 단계로 옮긴 뒤 끈다.
+로컬 이미지:
+- API: `uv run poe docker:build` → `docker run -p 3000:3000 -e ALLOWED_ORIGINS=https://example.com -e DOCS_PASSWORD=<secret> -e ANTHROPIC_API_KEY=<key> api:local` (production 은 앞의 둘 필수, 포트 = `PORT` 기본 3000). 이미지 기본 = SQLite `/app/data` + 기동 시 `alembic upgrade head` (`DB_MIGRATE_ON_START=true`) — 다중 인스턴스 · Postgres 는 `DATABASE_URL` 을 주고 마이그레이션을 배포 단계로 옮긴 뒤 끈다.
+- Web: `uv run poe docker:build:web` → `docker run -p 8080:8080 -e API_UPSTREAM=http://host.docker.internal:3000 web:local` (또는 분리 오리진 빌드 시 `--build-arg VITE_API_BASE_URL=https://api.example.com`). 두 컨테이너를 함께 띄우려면 `docker compose -f docker/compose.yml up --build`.
 
 ## 로컬 검증
 
 ```bash
 uv run poe check-types && uv run poe lint && uv run poe test && uv run poe test:e2e
-node --test ".github/scripts/*.test.mjs" "scripts/*.test.mjs"
-uv run poe ship:check
+uv run poe check-types:web && uv run poe lint:web && uv run poe test:web && uv run poe build:web
+node --test ".github/scripts/*.test.mjs"
 ```

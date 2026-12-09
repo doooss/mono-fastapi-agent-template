@@ -5,11 +5,11 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 
 from agent_core import Backend, BackendError
 from agent_core.testing import ScriptedBackend
-from api.modules.agents.models import AgentRun
+from api.modules.agents.models import AgentRun, AgentRunEvent
 from fastapi_common import utcnow
 
 pytestmark = pytest.mark.e2e
@@ -120,3 +120,86 @@ async def test_a_running_run_blocks_its_session_until_it_goes_stale(
     assert (blocked.status_code, blocked.json()["code"]) == (409, "RUN_IN_PROGRESS")
     assert resumed.status_code == 200
     assert (reaped["status"], reaped["error_code"]) == ("failed", "RUN_INTERRUPTED")
+
+
+async def test_agents_and_sessions_support_listing_reading_and_cascading_delete(
+    make_app: Callable[[dict[str, Backend] | None], FastAPI],
+) -> None:
+    app = make_app(None)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c,
+    ):
+        agents = (await c.get("/v1/agents")).json()["data"]
+        assert agents[0]["name"] == "assistant"
+        assert agents[0]["default_backend"] == "messages"
+        assert agents[0]["backends"] == ["managed", "messages"]
+
+        first = await run(c, {"input": "  first session  "})
+        second = await run(c, {"input": "second session", "backend": "managed"})
+        first_id = first.headers["x-session-id"]
+        second_id = second.headers["x-session-id"]
+        first_run_id = first.headers["x-run-id"]
+
+        # Continuing the first session bumps it above the second.
+        await run(c, {"input": "follow up", "session_id": first_id})
+
+        listed = (await c.get("/v1/sessions")).json()["data"]
+        assert listed["pagination"]["total"] == 2
+        assert [s["id"] for s in listed["items"]] == [first_id, second_id]
+        assert listed["items"][0]["title"] == "first session"
+
+        filtered = (await c.get("/v1/sessions", params={"agent": "other"})).json()["data"]
+        assert filtered["items"] == []
+
+        fetched = (await c.get(f"/v1/sessions/{first_id}")).json()["data"]
+        assert (fetched["id"], fetched["backend"]) == (first_id, "messages")
+        assert (await c.get("/v1/sessions/missing")).status_code == 404
+
+        deleted = await c.delete(f"/v1/sessions/{first_id}")
+        assert deleted.status_code == 200
+        assert deleted.json()["data"] == {"id": first_id, "deleted": True}
+        assert (await c.get(f"/v1/sessions/{first_id}")).status_code == 404
+        assert (await c.get(f"/v1/runs/{first_run_id}")).status_code == 404
+        assert (await c.delete("/v1/sessions/missing")).status_code == 404
+
+        async with app.state.db.sessions() as s:
+            remaining_events = await s.scalar(
+                select(func.count())
+                .select_from(AgentRunEvent)
+                .where(AgentRunEvent.run_id == first_run_id)
+            )
+            assert remaining_events == 0
+
+
+async def test_delete_session_rejects_active_run_and_allows_stale_run(
+    make_app: Callable[[dict[str, Backend] | None], FastAPI],
+) -> None:
+    app = make_app(None)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c,
+    ):
+        session_id = (await run(c, {"input": "active"})).headers["x-session-id"]
+        async with app.state.db.sessions() as s, s.begin():
+            orphan = AgentRun(session_id=session_id, status="running", prompt="busy")
+            s.add(orphan)
+
+        before = (await c.get(f"/v1/sessions/{session_id}")).json()["data"]["updated_at"]
+        blocked_run = await run(c, {"input": "conflict", "session_id": session_id})
+        after = (await c.get(f"/v1/sessions/{session_id}")).json()["data"]["updated_at"]
+        assert (blocked_run.status_code, blocked_run.json()["code"]) == (409, "RUN_IN_PROGRESS")
+        assert after == before
+
+        blocked = await c.delete(f"/v1/sessions/{session_id}")
+        assert (blocked.status_code, blocked.json()["code"]) == (409, "RUN_IN_PROGRESS")
+
+        async with app.state.db.sessions() as s, s.begin():
+            await s.execute(
+                update(AgentRun)
+                .where(AgentRun.id == orphan.id)
+                .values(created_at=utcnow() - timedelta(hours=1))
+            )
+
+        deleted = await c.delete(f"/v1/sessions/{session_id}")
+        assert deleted.status_code == 200

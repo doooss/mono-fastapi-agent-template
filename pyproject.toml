@@ -19,6 +19,7 @@ package = false
 
 [tool.uv.workspace]
 members = ["apps/*", "packages/*"]
+exclude = ["apps/web"]
 
 [tool.uv.sources]
 api = { workspace = true }
@@ -28,28 +29,32 @@ fastapi-common = { workspace = true }
 # ─── commands: `uv run poe <task>` (same names as nestjs-template's `pnpm <script>`) ───
 
 [tool.poe.tasks]
+dev = { parallel = ["dev:api", "dev:web"], help = "run api (:3000) and web (:5173) together" }
 "dev:api" = { cmd = "uvicorn api.main:create_app --factory --reload --port 3000", cwd = "apps/api", env = { APP_ENV = "local" }, help = "dev server http://localhost:3000/v1" }
+"dev:web" = { cmd = "pnpm --dir apps/web dev", help = "web dev server http://localhost:5173 (proxies /v1 -> :3000)" }
 "start:api" = { cmd = "uvicorn api.main:create_app --factory --host 0.0.0.0 --port 3000", cwd = "apps/api", help = "production server" }
+"web:install" = { cmd = "pnpm --dir apps/web install --frozen-lockfile", help = "install web dependencies" }
+"build:web" = { cmd = "pnpm --dir apps/web build", help = "build web production bundle" }
 "check-types" = { cmd = "mypy", help = "mypy --strict (all packages + apps)" }
+"check-types:web" = { cmd = "pnpm --dir apps/web check-types", help = "TypeScript type check (apps/web)" }
 lint = { sequence = ["ruff check .", "ruff format --check ."], default_item_type = "cmd", help = "ruff lint + format check" }
+"lint:web" = { cmd = "pnpm --dir apps/web lint", help = "ESLint (apps/web)" }
 "lint:fix" = { sequence = ["ruff check --fix .", "ruff format ."], default_item_type = "cmd", help = "auto-fix" }
 format = { cmd = "ruff format .", help = "format" }
 test = { cmd = "pytest -m 'not e2e'", help = "unit tests" }
 "test:e2e" = { cmd = "pytest -m e2e", help = "HTTP + real SQLite tests" }
+"test:web" = { cmd = "pnpm --dir apps/web test", help = "Vitest unit tests (apps/web)" }
 "db:upgrade" = { cmd = "alembic upgrade head", cwd = "apps/api", help = "apply migrations" }
 "db:revision" = { cmd = "alembic revision --autogenerate -m", cwd = "apps/api", help = "new migration from models: db:revision <message>" }
 "docker:build" = { cmd = "docker build -f docker/api.Dockerfile -t api:local .", help = "local image api:local" }
-"task:new" = { cmd = "node scripts/agent-work.mjs new", help = "task:new <epic|misc> <slug> [title]" }
-"task:status" = { cmd = "node scripts/agent-work.mjs status", help = "open tasks (session start)" }
-"adr:new" = { cmd = "node scripts/agent-work.mjs adr", help = "adr:new <slug> [title]" }
-"ship:check" = { cmd = "node scripts/agent-work.mjs check", help = "ship gate on staged done tasks" }
+"docker:build:web" = { cmd = "docker build -f docker/web.Dockerfile -t web:local .", help = "local web image web:local" }
 
 # ─── tools ───
 
 [tool.ruff]
 line-length = 100
 target-version = "py314"
-extend-exclude = ["apps/*/migrations/versions", "*.md"]
+extend-exclude = ["apps/*/migrations/versions", "apps/web", "*.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC", "S", "PT", "N"]
@@ -65,13 +70,13 @@ known-first-party = ["api", "agent_core", "fastapi_common"]
 [tool.mypy]
 strict = true
 python_version = "3.14"
-files = ["packages/*/src", "apps/*/src", "packages/*/tests", "apps/*/tests"]
+files = ["packages/*/src", "apps/api/src", "packages/*/tests", "apps/api/tests"]
 plugins = ["pydantic.mypy"]
 explicit_package_bases = true
 mypy_path = ["packages/agent-core/src", "packages/fastapi-common/src", "apps/api/src"]
 
 [tool.pytest.ini_options]
-testpaths = ["packages", "apps"]
+testpaths = ["packages", "apps/api"]
 python_files = ["test_*.py"]
 addopts = "--import-mode=importlib -q"
 asyncio_mode = "auto"

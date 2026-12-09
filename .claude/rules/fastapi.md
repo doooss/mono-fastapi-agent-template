@@ -35,7 +35,7 @@ apps/api/src/api/modules/<feature>/
 - **목록**: `Depends(page_query)` + `Page.build(items, total, query)`. `limit` 상한 100.
 - **설정**: `Settings`(`api/settings.py`) 만 읽는다. 기능 코드에서 `os.environ` 직접 사용 금지 (`APP_DIR` 같은 부팅 경로 제외).
 
-응답 / 에러 포맷 사양 → [docs/specs/README.md](../../docs/specs/README.md#공통-규약).
+응답 / 에러 포맷 = `fastapi_common/responses.py` · `errors.py` — 계약은 e2e 테스트(`apps/api/tests/test_http.py`)가 고정한다.
 
 ## DB
 

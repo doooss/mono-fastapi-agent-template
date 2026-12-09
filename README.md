@@ -1,6 +1,6 @@
 # mono-fastapi-agent-template
 
-FastAPI 에이전트 백엔드 모노레포 템플릿. uv workspace · Python 3.14 · SQLAlchemy 2 + Alembic · pydantic 2 · 커밋 단위 CI · 현재 사양 중심 작업 기록 (nestjs-template 과 같은 체계).
+FastAPI 에이전트 백엔드 모노레포 템플릿. uv workspace · Python 3.14 · SQLAlchemy 2 + Alembic · pydantic 2 · 커밋 단위 CI · [pstack](.claude/rules/pstack.md) 작업 방식.
 
 에이전트 하나를 **세 백엔드 중 무엇으로 돌려도 같은 출력**을 낸다:
 
@@ -10,22 +10,28 @@ FastAPI 에이전트 백엔드 모노레포 템플릿. uv workspace · Python 3.
 | Claude Agent SDK | 번들 Claude Code CLI (내장 도구 · 설정 끔) | `agent_sdk` |
 | Claude Managed Agents | Anthropic 서버 세션 | `managed` |
 
-context(같은 system prompt · 도구 정의 · 결과 자르기) · 관측(이벤트에서 만든 로그 · OTel span · 합계) · 루프(`max_turns` · 실행 timeout) · 도구(실행기 하나) 가 백엔드와 무관하다 → [flows/agent-run.md](docs/specs/flows/agent-run.md).
+context(같은 system prompt · 도구 정의 · 결과 자르기) · 관측(이벤트에서 만든 로그 · OTel span · 합계) · 루프(`max_turns` · 실행 timeout) · 도구(실행기 하나) 가 백엔드와 무관하다 → 이벤트 계약 [events.py](packages/agent-core/src/agent_core/events.py).
 
 ## 시작
 
-요구: [uv](https://docs.astral.sh/uv/) (Python 3.14 은 uv 가 설치), 작업 도구용 Node ≥22.
+요구: [uv](https://docs.astral.sh/uv/) (Python 3.14 은 uv 가 설치), 웹 앱용 Node ≥22 + pnpm 11.
 
 ```bash
 uv sync
+uv run poe web:install
 cp apps/api/.env.example apps/api/.env.local     # ANTHROPIC_API_KEY 채우기
-uv run poe dev:api                               # 기동 시 SQLite 마이그레이션 자동 적용
+uv run poe dev                                   # API(:3000) + Web(:5173) 동시 실행
+# 또는 각각 따로:
+#   uv run poe dev:api                           # http://localhost:3000/v1
+#   uv run poe dev:web                           # http://localhost:5173
 ```
 
 | 주소 | 내용 |
 | --- | --- |
+| http://localhost:5173 | 에이전트 웹 화면 (`apps/web`, 개발 시 `/v1` → `:3000` 프록시) |
 | http://localhost:3000/v1/health | 헬스체크 (DB ping) |
-| http://localhost:3000/v1/agents | 에이전트 목록 |
+| http://localhost:3000/v1/agents | 에이전트 목록 (지원 백엔드 포함) |
+| http://localhost:3000/v1/sessions | 세션 목록 · 조회 · 삭제 |
 | http://localhost:3000/api · `/docs` | Swagger · ReDoc (basic auth `DOCS_USER` / `DOCS_PASSWORD`) |
 
 ```bash
@@ -40,27 +46,26 @@ curl -N http://localhost:3000/v1/agents/assistant/runs \
 
 ```
 apps/api/                    FastAPI 앱 — src/api/{main,settings}.py · modules/{agents,health} · migrations/ · tests/
+apps/web/                    독립 웹 UI (Vite + React + TS + Tailwind CSS) — 채팅 · 세션 · 실행 인스펙터
 packages/agent-core/         agent_core — 이벤트 계약 · Runner · 도구 · 관측 · backends/{messages,agent_sdk,managed} · testing
 packages/fastapi-common/     fastapi_common — settings · 로그 · request id · 응답 / 에러 envelope · DB · 문서
-docker/api.Dockerfile        (선택) 배포 이미지
-docs/specs/                  현재 사양 (모듈 · 패키지 · 흐름 · 공통 규약)
-docs/adr/                    결정 기록
-agent-work/                  task 추적 + 출고 게이트
+docker/                      api.Dockerfile · web.Dockerfile · compose.yml (분리 컨테이너 배포)
+docs/ci-cd.md                CI · 릴리스 · 배포
 .github/                     CI · PR 자동화 · 릴리스 · 배포
-.claude/                     에이전트 규칙 · 스킬 · 서브에이전트 (CLAUDE.md 가 인덱스)
+.claude/                     에이전트 규칙 · pstack 플러그인 설정 (AGENTS.md 가 인덱스)
 ```
 
 ## 명령 (`uv run poe <task>`)
 
 | 명령 | 역할 |
 | --- | --- |
-| `dev:api` · `start:api` | 개발 서버 (reload) · production 실행 |
-| `check-types` · `lint` · `test` · `test:e2e` | 검사 (CI 동일) — mypy strict · ruff · unit · HTTP + SQLite |
-| `lint:fix` · `format` | 자동 수정 |
+| `dev` · `dev:api` · `dev:web` · `start:api` | 전체 동시 실행 · API 개발 서버 · Web 개발 서버 · API production 실행 |
+| `web:install` · `build:web` | `apps/web` 의존성 설치 · 프로덕션 번들 빌드 |
+| `check-types` · `lint` · `test` · `test:e2e` | Python 검사 (CI 동일) — mypy strict · ruff · unit · HTTP + SQLite |
+| `check-types:web` · `lint:web` · `test:web` | Web 검사 (CI 동일) — tsc · eslint · vitest |
+| `lint:fix` · `format` | Python 자동 수정 |
 | `db:upgrade` · `db:revision "<msg>"` | 마이그레이션 적용 · 모델에서 새 리비전 |
-| `docker:build` | 로컬 이미지 (`api:local`) |
-| `task:status` · `task:new <epic\|misc> <slug>` | task 조회 · 생성 |
-| `adr:new <slug>` · `ship:check` | ADR 생성 · 출고 게이트 검증 |
+| `docker:build` · `docker:build:web` | 로컬 이미지 (`api:local` · `web:local`) |
 
 ## 에이전트 만들기
 
@@ -87,24 +92,21 @@ support = AgentSpec(
 )
 ```
 
-규칙 → [.claude/rules/agent.md](.claude/rules/agent.md). 결정 → [ADR-0005](docs/adr/0005-backend-neutral-agent-events.md) · [ADR-0006](docs/adr/0006-subagent-as-delegate-tool.md).
+규칙 → [.claude/rules/agent.md](.claude/rules/agent.md).
 
-## 작업 방식 — 현재 사양과 흐름을 남긴다
+## 작업 방식 — pstack
+
+[pstack](https://github.com/cursor/plugins/tree/main/pstack) (Claude Code · Cursor 플러그인). 저장소를 열면 [.claude/settings.json](.claude/settings.json) 이 `pstack@cursor-plugins` 설치를 제안한다 (Cursor `/add-plugin pstack`).
 
 ```
-task 생성 → 구현 → [출고 게이트] → 한 커밋 (코드 + task + 사양 + ADR)
-              1 로컬 검증
-              2 적대적 리뷰 (필수 · 새 컨텍스트 리뷰어)
-              3 작업 기록 압축 (최종 사양 · 예외 케이스 · 결정 · 검증)
-              4 ADR (또는 none — 사유)
-              5 현재 사양 덮어쓰기 (docs/specs)
+/pstack:poteto-mode → 구현 → 실제 산출물로 확인 (uv run poe … · dev:api) → /pstack:interrogate (새 컨텍스트 리뷰) → 커밋 · PR
 ```
 
-상세: [agent-work](agent-work/README.md) · [사양 규칙](.claude/rules/current-spec.md) · [ADR-0002](docs/adr/0002-current-spec-ship-gate.md).
+작업 추적 파일 · 사양 문서 · ADR 은 두지 않는다. 코드 + 테스트가 사양, 변경 이유는 커밋 메시지 · PR. 상세: [pstack 규칙](.claude/rules/pstack.md).
 
 ## 커밋 / CI
 
-Conventional Commits + footer (`Refs:` task id · `Spec:` 사양 경로 | pending | none · `ADR:` 번호 | none). CI 가 커밋마다 감사한다. 릴리스 태깅 · Docker 배포는 저장소 변수로 켜는 선택 기능 → [docs/ci-cd.md](docs/ci-cd.md).
+Conventional Commits, 본문 = 왜 ([commit-pr](.claude/rules/commit-pr.md)). CI 가 커밋마다 형식을 감사한다. 릴리스 태깅 · Docker 배포는 저장소 변수로 켜는 선택 기능 → [docs/ci-cd.md](docs/ci-cd.md).
 
 ## 환경 변수
 

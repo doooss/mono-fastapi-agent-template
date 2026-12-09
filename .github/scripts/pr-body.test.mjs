@@ -117,8 +117,8 @@ describe('moveLeadingSummary', () => {
 
   it('moves the commit body above the heading to below the template guide', () => {
     assert.equal(
-      moveLeadingSummary(`본문 1\n\nRefs: 261014_001\n\n${template}`),
-      `# What is this PR?\n\n${guide}\n\n본문 1\n\nRefs: 261014_001\n\n## Links\n\n- a\n`,
+      moveLeadingSummary(`본문 1\n\nCloses #12\n\n${template}`),
+      `# What is this PR?\n\n${guide}\n\n본문 1\n\nCloses #12\n\n## Links\n\n- a\n`,
     );
   });
 
@@ -149,14 +149,14 @@ describe('checkWhyBoxes —', () => {
   const why = [
     '## Why PR?',
     '',
-    '- [ ] 새로운 기능 추가',
-    '- [ ] 리팩토링',
-    '- [ ] 버그 수정',
-    '- [ ] 문서 수정',
-    '- [ ] 빌드 부분 패키지 매니저 수정 및 라이브러리 업데이트',
-    '- [ ] 코드 스타일 수정 (prettier)',
-    '- [ ] 테스트 추가, 테스트 리팩토링',
-    '- [ ] UI 수정',
+    '- [ ] New feature',
+    '- [ ] Refactoring',
+    '- [ ] Bug fix',
+    '- [ ] Documentation',
+    '- [ ] Build · package manager · dependency update',
+    '- [ ] Code style (prettier)',
+    '- [ ] Tests',
+    '- [ ] UI',
     '',
     '## Checklist',
     '',
@@ -171,17 +171,35 @@ describe('checkWhyBoxes —', () => {
       c('fix(ui): c'),
       c('chore(release): v1.0.0'),
     ]);
-    assert.match(next, /- \[x\] 새로운 기능 추가/);
-    assert.match(next, /- \[x\] 빌드 부분/);
-    assert.match(next, /- \[x\] 버그 수정/);
-    assert.match(next, /- \[x\] UI 수정/);
-    assert.match(next, /- \[ \] 리팩토링/);
+    assert.match(next, /- \[x\] New feature/);
+    assert.match(next, /- \[x\] Build/);
+    assert.match(next, /- \[x\] Bug fix/);
+    assert.match(next, /- \[x\] UI$/m);
+    assert.match(next, /- \[ \] Refactoring/);
     assert.match(next, /- \[ \] local code lint/);
   });
 
   it('never unchecks manual checks', () => {
-    const manual = why.replace('- [ ] 문서 수정', '- [x] 문서 수정');
-    assert.match(checkWhyBoxes(manual, [c('feat: a')]), /- \[x\] 문서 수정/);
+    const manual = why.replace('- [ ] Documentation', '- [x] Documentation');
+    assert.match(
+      checkWhyBoxes(manual, [c('feat: a')]),
+      /- \[x\] Documentation/,
+    );
+  });
+
+  it('still checks boxes of the legacy Korean template', () => {
+    const legacy = '- [ ] 새로운 기능 추가\n- [ ] 버그 수정\n- [ ] UI 수정\n';
+    assert.equal(
+      checkWhyBoxes(legacy, [c('feat(ui): a')]),
+      '- [x] 새로운 기능 추가\n- [ ] 버그 수정\n- [x] UI 수정\n',
+    );
+  });
+
+  it('finds the block under the legacy Korean marker', () => {
+    const legacy =
+      '## Changes\n\n<!-- commits:start (자동 생성 — 이 블록은 push 마다 덮어씀) -->\nold\n<!-- commits:end -->\n';
+    const block = `${COMMITS_START}\nnew\n${COMMITS_END}`;
+    assert.equal(upsertCommitBlock(legacy, block), `## Changes\n\n${block}\n`);
   });
 
   it('is a no-op without matching lines (BE template)', () => {
@@ -196,8 +214,8 @@ describe('linkifyMdPaths', () => {
 
   it('links backticked md paths to the head commit', () => {
     assert.equal(
-      linkifyMdPaths('- `agent-work/a/b.md` 참고\n', repo, 'sha1'),
-      `- ${url('sha1', 'agent-work/a/b.md')} 참고\n`,
+      linkifyMdPaths('- `docs/a/b.md` 참고\n', repo, 'sha1'),
+      `- ${url('sha1', 'docs/a/b.md')} 참고\n`,
     );
   });
 
@@ -208,7 +226,7 @@ describe('linkifyMdPaths', () => {
 
   it('leaves placeholders, non-md paths and code fences untouched', () => {
     const body =
-      '`agent-work/<epic>/<id>.md` `deploy/x.sh`\n```\n`docs/x.md`\n```\n';
+      '`docs/<area>/<page>.md` `deploy/x.sh`\n```\n`docs/x.md`\n```\n';
     assert.equal(linkifyMdPaths(body, repo, 'sha1'), body);
   });
 

@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import DateTime, MetaData, String, TypeDecorator, text
+from sqlalchemy import DateTime, MetaData, String, TypeDecorator, event, text
 from sqlalchemy.engine import Dialect
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -67,6 +67,16 @@ class Database:
     def __init__(self, url: str, *, echo: bool = False) -> None:
         # hide_parameters: driver errors would otherwise carry prompts / outputs into logs.
         self.engine: AsyncEngine = create_async_engine(url, echo=echo, hide_parameters=True)
+        if self.engine.dialect.name == "sqlite":
+            # SQLite disables FK cascades per connection by default.
+            @event.listens_for(self.engine.sync_engine, "connect")
+            def _enable_sqlite_foreign_keys(dbapi_conn: Any, _: Any) -> None:
+                cursor = dbapi_conn.cursor()
+                try:
+                    cursor.execute("PRAGMA foreign_keys=ON")
+                finally:
+                    cursor.close()
+
         self.sessions = async_sessionmaker(self.engine, expire_on_commit=False)
 
     async def session(self) -> AsyncIterator[AsyncSession]:
