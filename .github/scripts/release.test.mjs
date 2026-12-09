@@ -115,6 +115,17 @@ describe('nextCanaryVersion', () => {
 });
 
 describe('parseCommit', () => {
+  it('classifies git revert subjects as revert (release notes · audit · PR title agree)', () => {
+    const c = parseCommit({
+      sha: 'a',
+      subject: 'Revert "feat: x" (#12)',
+      body: '',
+      author: 'x',
+    });
+    assert.equal(c.type, 'revert');
+    assert.equal(c.description, 'Revert "feat: x" (#12)');
+  });
+
   it('extracts type, scope and breaking marker', () => {
     const c = parseCommit({
       sha: 'a',

@@ -8,9 +8,13 @@ import { fileURLToPath } from 'node:url';
 
 import {
   auditCommit,
+  auditPrTitle,
+  escapeCommandData,
+  fromPullFiles,
   isCodePath,
   isTestPath,
   parseNameStatus,
+  parseNameStatusZ,
   rangeFromEvent,
   renderSummary,
 } from './commit-audit.mjs';
@@ -270,10 +274,6 @@ describe('review round 2 regressions', () => {
       'apps/api/package.json',
       'pnpm-lock.yaml',
       'apps/web/next.config.ts',
-      'apps/web/vite.config.ts',
-      'apps/web/pnpm-lock.yaml',
-      'apps/web/pnpm-workspace.yaml',
-      'apps/web/index.html',
       'apps/web/public/logo.svg',
       'package.json',
       'apps/api/tsconfig.build.json',
@@ -284,6 +284,14 @@ describe('review round 2 regressions', () => {
       'assets/icon.png',
       'tsconfig.json',
       'metro.config.js',
+      'next.config.ts',
+      '.npmrc',
+      '.nvmrc',
+      '.node-version',
+      'packages/ui/vite.config.ts',
+      'postcss.config.mjs',
+      'vite.config.ts',
+      'Dockerfile',
       'apps/api/pyproject.toml',
       'uv.lock',
       'apps/api/migrations/versions/0001_init.py',
@@ -302,7 +310,6 @@ describe('review round 2 regressions', () => {
       '.github/workflows/ci.yml',
       'scripts/sync.mjs',
       'eslint.config.mjs',
-      'apps/web/eslint.config.js',
       'playwright.config.ts',
     ]) {
       assert.deepEqual(
@@ -354,5 +361,156 @@ describe('cli: non-ASCII paths', () => {
       out = `${err.stdout}${err.stderr}`;
     }
     assert.match(out, /apps\/web\/src\/로그인\.ts/);
+  });
+});
+
+describe('PR title audit (squash merge subject)', () => {
+  const src = { filename: 'src/app/page.tsx', status: 'modified' };
+
+  it('maps GitHub pull files, including renames', () => {
+    assert.deepEqual(
+      fromPullFiles([
+        src,
+        {
+          filename: 'src/b.ts',
+          status: 'renamed',
+          previous_filename: 'src/a.ts',
+        },
+      ]),
+      [
+        { status: 'M', path: 'src/app/page.tsx' },
+        { status: 'R', path: 'src/b.ts', from: 'src/a.ts' },
+      ],
+    );
+  });
+
+  it('fails a docs title over code changes and a malformed title', () => {
+    const files = fromPullFiles([src]);
+    assert.equal(auditPrTitle('feat(ui): add x', files).errors.length, 0);
+    assert.equal(auditPrTitle('docs: tweak', files).errors.length, 1);
+    assert.equal(auditPrTitle('Update page', files).errors.length, 1);
+    assert.equal(auditPrTitle('feat(): x', files).errors.length, 1);
+    assert.equal(auditPrTitle('feat: ', files).errors.length, 1);
+  });
+
+  it('accepts the auto title built from a git revert subject', () => {
+    const files = fromPullFiles([src]);
+    assert.deepEqual(auditPrTitle('Revert "feat: x" +1', files).errors, []);
+    assert.deepEqual(
+      auditPrTitle('Revert "feat: x" +1 (#3)', files).errors,
+      [],
+    );
+  });
+
+  it('counts the squash suffix (#N) toward the subject length', () => {
+    const title = `feat: ${'x'.repeat(62)}`; // 68자
+    assert.deepEqual(auditPrTitle(title, []).warnings, []);
+    assert.equal(auditPrTitle(title, [], 1234).warnings.length, 1);
+  });
+
+  it('accepts a backported squash revert as a PR title, with or without +N', () => {
+    const files = fromPullFiles([src]);
+    for (const title of [
+      'Revert "feat: x (#12)" (#13)',
+      'Revert "feat: x (#12)" (#13) +1',
+      'Revert "feat: x (#12)" +1',
+    ])
+      assert.deepEqual(auditPrTitle(title, files, 14).errors, [], title);
+  });
+
+  it('warns (never fails, even in strict mode) while the +N reminder is still in the title', () => {
+    const r = auditPrTitle('feat: x +2', [], 5);
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(r.warnings, []);
+    assert.equal(r.notices.length, 1);
+    assert.deepEqual(auditPrTitle('feat: x', [], 5).notices, []);
+  });
+
+  it('does not count the auto title +N reminder toward the length', () => {
+    const title = `feat: ${'x'.repeat(60)} +3`; // +N 제외 66자 + " (#123)" = 73 → 경고
+    const short = `feat: ${'x'.repeat(58)} +3`; // 64 + 7 = 71
+    assert.deepEqual(auditPrTitle(short, [], 123).warnings, []);
+    assert.equal(auditPrTitle(title, [], 123).warnings.length, 1);
+  });
+
+  it('escapes workflow command data so file names cannot inject commands', () => {
+    assert.equal(
+      escapeCommandData('a%b\r\n::error::x'),
+      'a%25b%0D%0A::error::x',
+    );
+  });
+
+  it('requires a space after the type colon', () => {
+    assert.equal(auditPrTitle('feat:x', []).errors.length, 1);
+  });
+
+  it('exits non-zero from the CLI for a bad title', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pr-title-'));
+    const filesPath = join(dir, 'files.json');
+    // gh api --paginate --slurp → 페이지 배열
+    writeFileSync(filesPath, JSON.stringify([[src]]));
+    const run = (title) => {
+      try {
+        execFileSync('node', [SCRIPT, '--pr-title', filesPath], {
+          env: { ...process.env, PR_TITLE: title, GITHUB_STEP_SUMMARY: '' },
+          stdio: 'pipe',
+        });
+        return 0;
+      } catch (err) {
+        return err.status;
+      }
+    };
+    try {
+      assert.equal(run('fix(ui): ok'), 0);
+      assert.equal(run('docs: nope'), 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('parseNameStatusZ (paths git would quote)', () => {
+  it('keeps quotes, backslashes and tabs in paths verbatim', () => {
+    const raw = [
+      'M',
+      'src/a"b.ts',
+      'R100',
+      'src/x\\y.ts',
+      'src/t\tz.ts',
+      '',
+    ].join('\0');
+    assert.deepEqual(parseNameStatusZ(raw), [
+      { status: 'M', path: 'src/a"b.ts' },
+      { status: 'R', from: 'src/x\\y.ts', path: 'src/t\tz.ts' },
+    ]);
+  });
+
+  it('catches a docs commit adding a quoted code path (CLI)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'quoted-'));
+    const g = (...a) =>
+      execFileSync('git', ['-C', dir, ...a], { stdio: 'pipe' });
+    try {
+      g('init', '-q');
+      g('config', 'user.email', 't@example.com');
+      g('config', 'user.name', 't');
+      g('commit', '-q', '--allow-empty', '-m', 'chore: root');
+      mkdirSync(join(dir, 'src'));
+      writeFileSync(join(dir, 'src', 'a"b.ts'), 'x');
+      g('add', '.');
+      g('commit', '-q', '-m', 'docs: sneak');
+      let status = 0;
+      try {
+        execFileSync('node', [SCRIPT, '--sha', 'HEAD'], {
+          cwd: dir,
+          env: { ...process.env, GITHUB_STEP_SUMMARY: '' },
+          stdio: 'pipe',
+        });
+      } catch (err) {
+        status = err.status;
+      }
+      assert.equal(status, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

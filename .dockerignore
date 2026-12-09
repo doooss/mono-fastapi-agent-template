@@ -11,5 +11,4 @@ apps/web/dist
 !**/.env.example
 .git
 .github
-agent-work
 docs

@@ -41,7 +41,10 @@ export function isMainModule(metaUrl) {
 
 const STABLE_RE = /^v(\d+)\.(\d+)\.(\d+)$/;
 const CANARY_RE = /^v(\d+)\.(\d+)\.(\d+)-canary\.(\d+)$/;
-const COMMIT_RE = /^(\w+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/;
+const COMMIT_RE = /^(\w+)(?:\(([^)]+)\))?(!)?: +(\S.*)$/;
+// git · GitHub 기본 되돌리기 subject — 뒤에 자동 제목 ` +N` · squash ` (#N)` 가 어떤 순서로든 붙을 수 있다
+// (백포트한 squash revert: `Revert "x (#12)" (#13) (#14)`). commit-audit · pr-body 가 type `revert` 로 본다.
+export const GIT_REVERT_RE = /^(Revert|Reapply) ".+"(?: (?:\+\d+|\(#\d+\)))*$/;
 const RELEASE_COMMIT_PREFIX = 'chore(release):';
 // 이전 태그가 없으면 전체 이력(1천+ 커밋)이 노트에 실려 GitHub 본문 한도(125k)에 근접 → 생략.
 const INITIAL_NOTES = '초기 릴리스 — 이전 태그 없음 (전체 이력 생략).\n';
@@ -139,9 +142,27 @@ export function nextCanaryVersion(stables, canaries) {
   return { ...base, canary: n };
 }
 
+/** GitHub 워크플로 명령(::warning::…)의 메시지 이스케이프 — 커밋 제목 · ref 의 `%` · 줄바꿈이 명령을 깨거나 주입하지 못하게. */
+export function escapeCommandData(value) {
+  return String(value)
+    .replace(/%/g, '%25')
+    .replace(/\r/g, '%0D')
+    .replace(/\n/g, '%0A');
+}
+
 export function parseCommit({ sha, subject, body, author }) {
   const match = COMMIT_RE.exec(subject);
   const breaking = /^BREAKING[ -]CHANGE:/m.test(body);
+  // git 되돌리기 subject — 릴리스 노트 · 커밋 감사 · PR 제목이 같은 type 으로 본다
+  if (GIT_REVERT_RE.test(subject))
+    return {
+      sha,
+      author,
+      type: 'revert',
+      scope: null,
+      breaking,
+      description: subject,
+    };
   if (!match) {
     return {
       sha,
@@ -171,6 +192,20 @@ export function isReleaseCommit(subject) {
 //   docs = 문서, ci = GitHub Actions / 릴리스 스크립트.
 //   배포 산출물(scripts/deploy-*.sh, Dockerfile)을 바꾸는 커밋은 ci 가 아니라 build / fix 등으로 쓴다.
 export const NON_DEPLOY_TYPES = new Set(['docs', 'ci']);
+// 허용 type — commit-audit 의 형식 검사 · PR 제목의 대표 커밋 선택이 같은 목록을 쓴다
+export const TYPES = new Set([
+  'feat',
+  'fix',
+  'perf',
+  'refactor',
+  'revert',
+  'docs',
+  'test',
+  'build',
+  'ci',
+  'style',
+  'chore',
+]);
 
 // 빈 목록 / release 커밋만 = 생략 대상 아님.
 export function isNonDeployOnly(commits) {
@@ -392,7 +427,7 @@ function cmdStable(args) {
   const released = alreadyReleasedIn(base, stables, isAncestor);
   if (released) {
     console.log(
-      `::warning::${base} 는 이미 ${released} 에 포함 — 중복 릴리스 생략. GitHub Release 가 없으면 ${released} 로 수동 생성, 배포가 안 됐으면 Actions → Deploy (reusable) 로 ${released} 배포`,
+      `::warning::${escapeCommandData(`${base} 는 이미 ${released} 에 포함 — 중복 릴리스 생략. GitHub Release 가 없으면 ${released} 로 수동 생성, 배포가 안 됐으면 Actions → Deploy (reusable) 로 ${released} 배포`)}`,
     );
     emit({ skip: 'true' });
     return;
@@ -406,7 +441,7 @@ function cmdStable(args) {
       .join('\n');
     if (hasFlag(args, '--skip-main-check')) {
       console.log(
-        `::warning::main 전용 커밋 검사 생략 — 아래 커밋은 force push 로 main 에서 사라진다:%0A${list.replaceAll('\n', '%0A')}`,
+        `::warning::${escapeCommandData(`main 전용 커밋 검사 생략 — 아래 커밋은 force push 로 main 에서 사라진다:\n${list}`)}`,
       );
     } else {
       throw new Error(
@@ -428,7 +463,7 @@ function cmdStable(args) {
     )
   ) {
     console.log(
-      `::notice::${base} 까지 docs / ci 커밋만 변경 — prod release 생략`,
+      `::notice::${escapeCommandData(`${base} 까지 docs / ci 커밋만 변경 — prod release 생략`)}`,
     );
     emit({ skip: 'true' });
     return;

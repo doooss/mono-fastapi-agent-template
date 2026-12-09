@@ -10,37 +10,27 @@
 // usage: node commit-audit.mjs --event            GitHub 이벤트(push / pull_request)에서 범위 계산
 //        node commit-audit.mjs --range <a..b>     임의 범위
 //        node commit-audit.mjs --sha <sha>        커밋 하나
+//        node commit-audit.mjs --pr-title <files.json>  PR 제목(env PR_TITLE) = squash 머지 subject 를
+//                                                   PR 전체 변경 파일(gh api pulls/N/files --slurp)로 감사
 
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 
 import {
+  escapeCommandData,
   isMainModule,
   isReleaseCommit,
   NON_DEPLOY_TYPES,
   parseCommit,
+  TYPES,
 } from './release.mjs';
+
+export { escapeCommandData, TYPES };
 
 // 앱 버전 파일 (release.mjs set-version) — Node = package.json, Python = VERSION.
 // 모노레포 = apps/*/…, 단독 앱 레포 = 루트
 const RELEASE_FILE_RE = /^(apps\/[^/]+\/)?(package\.json|VERSION)$/;
-// `git revert` / GitHub Revert 버튼 기본 subject (revert 의 revert = `Reapply "…"`, git ≥ 2.43).
-// squash 머지하면 GitHub 이 ` (#13)` 을 붙인다.
-const GIT_REVERT_RE = /^(Revert|Reapply) ".+"( \(#\d+\))?$/;
 
-export const TYPES = new Set([
-  'feat',
-  'fix',
-  'perf',
-  'refactor',
-  'revert',
-  'docs',
-  'test',
-  'build',
-  'ci',
-  'style',
-  'chore',
-]);
 const MAX_COMMITS = 200;
 const ZERO_SHA = /^0+$/;
 
@@ -55,19 +45,17 @@ export function isCodePath(path) {
 export function isDeployPath(path) {
   return (
     isCodePath(path) ||
-    /^(docker\/|\.dockerignore$)/.test(path) ||
-    // Node (pnpm · turbo · vite)
+    /^docker\//.test(path) ||
+    // Node (pnpm · turbo)
     /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|turbo\.json)$/.test(
       path,
     ) ||
     /^(apps|packages)\/[^/]+\/(package|tsconfig[^/]*|nest-cli|app|eas)\.json$/.test(
       path,
     ) ||
-    /^apps\/[^/]+\/(pnpm-lock\.yaml|pnpm-workspace\.yaml|index\.html)$/.test(
-      path,
-    ) ||
-    (/^apps\/[^/]+\/[^/]+\.config\.[cm]?[jt]s$/.test(path) &&
-      !/\/(eslint|playwright|vitest)\.config\.[cm]?[jt]s$/.test(path)) ||
+    /^(apps|packages)\/[^/]+\/[^/]+\.config\.[cm]?[jt]s$/.test(path) ||
+    // 설치 · 런타임 버전 설정
+    /^(\.npmrc|\.nvmrc|\.node-version)$/.test(path) ||
     // Python (uv · alembic)
     /^(pyproject\.toml|uv\.lock|\.python-version)$/.test(path) ||
     /^(apps|packages)\/[^/]+\/(pyproject\.toml|VERSION|alembic\.ini)$/.test(
@@ -75,7 +63,10 @@ export function isDeployPath(path) {
     ) ||
     /^apps\/[^/]+\/(public|scripts|assets|migrations)\//.test(path) ||
     // 단독 앱 레포 루트 — 번들 · 앱 설정만 (eslint · playwright 설정, scripts/ 도구는 제외)
-    /^(app|metro|babel)\.config\.[cm]?[jt]s$/.test(path) ||
+    /^(app|metro|babel|next|postcss|vite|tailwind)\.config\.[cm]?[jt]s$/.test(
+      path,
+    ) ||
+    /^(Dockerfile|\.dockerignore)$/.test(path) ||
     /^(app|eas|tsconfig)\.json$/.test(path) ||
     /^(public|assets)\//.test(path) ||
     /^packages\/config\//.test(path)
@@ -106,6 +97,25 @@ export function parseNameStatus(raw) {
     });
 }
 
+// `diff-tree -z` 출력 — 따옴표 · 역슬래시 · 탭이 든 경로도 git 이 인용하지 않아 그대로 비교된다
+export function parseNameStatusZ(raw) {
+  const fields = raw.split('\0');
+  const files = [];
+  for (let i = 0; i < fields.length;) {
+    const code = fields[i++];
+    if (!code) continue;
+    const status = code[0];
+    if (status === 'R' || status === 'C') {
+      files.push({ status, from: fields[i], path: fields[i + 1] });
+      i += 2;
+    } else {
+      files.push({ status, path: fields[i] });
+      i += 1;
+    }
+  }
+  return files;
+}
+
 export function auditCommit(commit, files) {
   const result = {
     sha: commit.sha,
@@ -134,10 +144,8 @@ export function auditCommit(commit, files) {
   )
     return skip('release');
 
-  const isGitRevert = GIT_REVERT_RE.test(commit.subject);
-  const parsed = isGitRevert
-    ? { type: 'revert' }
-    : parseCommit({ ...commit, body: commit.body ?? '' });
+  // git 되돌리기 subject 는 parseCommit 이 type revert 로 본다 (release.mjs GIT_REVERT_RE)
+  const parsed = parseCommit({ ...commit, body: commit.body ?? '' });
   result.type = parsed.type;
   if (!TYPES.has(parsed.type))
     result.errors.push(
@@ -156,6 +164,45 @@ export function auditCommit(commit, files) {
     );
 
   return result;
+}
+
+// GitHub pulls/N/files 응답 → parseNameStatus 와 같은 모양
+const PULL_FILE_STATUS = {
+  added: 'A',
+  removed: 'D',
+  modified: 'M',
+  renamed: 'R',
+  copied: 'C',
+  changed: 'M',
+  unchanged: 'M',
+};
+export function fromPullFiles(list) {
+  return list.map((f) => {
+    const status = PULL_FILE_STATUS[f.status] ?? 'M';
+    return status === 'R' && f.previous_filename
+      ? { status, path: f.filename, from: f.previous_filename }
+      : { status, path: f.filename };
+  });
+}
+
+// squash 머지하면 PR 제목이 기본 브랜치의 커밋 subject 가 된다 — 커밋과 같은 규칙으로 감사.
+// GitHub 은 squash subject 끝에 ` (#N)` 을 붙인다 — 길이 검사도 그 결과로 해야 strict 모드가 머지 후에야 실패하지 않는다.
+// ` +N` 은 머지 전에 다듬으라는 자동 제목의 표시 — 길이에서 빼고(봇 제목이 strict 로 실패하지 않게)
+// 대신 남아 있는 동안 strict 와 무관한 알림(notices)을 낸다.
+export function auditPrTitle(title, files, prNumber) {
+  const suffix = / \+\d+$/.exec(title);
+  const base = suffix ? title.slice(0, suffix.index) : title;
+  const subject = prNumber ? `${base} (#${prNumber})` : base;
+  const result = auditCommit(
+    { sha: 'PR title', subject, body: '', parents: ['base'] },
+    files,
+  );
+  const notices = suffix
+    ? [
+        `제목 끝 \`${suffix[0].trim()}\` 는 자동 제목의 표시 — 머지 전에 지우거나 다듬기 (그대로 squash 하면 이력에 남는다)`,
+      ]
+    : [];
+  return { ...result, subject: title, notices };
 }
 
 // GitHub 이벤트 → git rev-list 인자
@@ -255,9 +302,10 @@ function revList(spec) {
   const rangeArgs = Array.isArray(spec.range) ? spec.range : [spec.range];
   const raw = tryGit('rev-list', '--reverse', ...rangeArgs);
   if (raw === null) {
-    if (!spec.fallback) throw new Error(`잘못된 범위: ${spec.range}`);
+    const shown = rangeArgs.join(' ');
+    if (!spec.fallback) throw new Error(`잘못된 범위: ${shown}`);
     console.log(
-      `::notice::범위 ${spec.range} 해석 불가 (force push 등) — 마지막 커밋만 감사`,
+      `::notice::범위 ${escapeCommandData(shown)} 해석 불가 (force push 등) — 마지막 커밋만 감사`,
     );
     return [git('rev-parse', `${spec.fallback}^{commit}`)];
   }
@@ -302,12 +350,36 @@ function resolveSpec(args) {
     );
   }
   throw new Error(
-    'usage: commit-audit.mjs --event | --range <a..b> | --sha <sha>',
+    'usage: commit-audit.mjs --event | --range <a..b> | --sha <sha> | --pr-title <files.json>',
   );
 }
 
+function mainPrTitle(filesPath) {
+  const title = process.env.PR_TITLE ?? '';
+  const files = fromPullFiles(
+    JSON.parse(readFileSync(filesPath, 'utf8')).flat(),
+  );
+  const strict = process.env.COMMIT_AUDIT_STRICT === 'true';
+  const result = auditPrTitle(title, files, process.env.PR || undefined);
+  for (const e of result.errors)
+    console.log(`::error title=PR title::${escapeCommandData(e)}`);
+  for (const n of result.notices)
+    console.log(`::warning title=PR title::${escapeCommandData(n)}`);
+  for (const w of result.warnings)
+    console.log(
+      `::${strict ? 'error' : 'warning'} title=PR title::${escapeCommandData(w)}`,
+    );
+  if (result.errors.length > 0 || (strict && result.warnings.length > 0))
+    process.exit(1);
+}
+
 function main() {
-  const spec = resolveSpec(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  if (args.includes('--pr-title')) {
+    mainPrTitle(args[args.indexOf('--pr-title') + 1]);
+    return;
+  }
+  const spec = resolveSpec(args);
   const strict = process.env.COMMIT_AUDIT_STRICT === 'true';
   const { GITHUB_SERVER_URL, GITHUB_REPOSITORY } = process.env;
   const repoUrl =
@@ -317,9 +389,10 @@ function main() {
 
   const results = revList(spec).map((sha) => {
     const commit = readCommit(sha);
-    const files = parseNameStatus(
+    const files = parseNameStatusZ(
       git(
         'diff-tree',
+        '-z',
         '--no-commit-id',
         '--name-status',
         '-r',
@@ -334,10 +407,10 @@ function main() {
   for (const r of results) {
     const short = /^[0-9a-f]{7,}$/.test(r.sha) ? r.sha.slice(0, 7) : r.sha;
     for (const e of r.errors)
-      console.log(`::error title=commit ${short}::${e}`);
+      console.log(`::error title=commit ${short}::${escapeCommandData(e)}`);
     for (const w of r.warnings)
       console.log(
-        `::${strict ? 'error' : 'warning'} title=commit ${short}::${w}`,
+        `::${strict ? 'error' : 'warning'} title=commit ${short}::${escapeCommandData(w)}`,
       );
   }
   const summary = renderSummary(results, { strict, repoUrl });

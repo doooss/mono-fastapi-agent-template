@@ -4,7 +4,7 @@
 
 FROM python:3.14-slim AS build
 # Same uv as CI (.github/workflows/ci.yml) — the one that wrote uv.lock.
-COPY --from=ghcr.io/astral-sh/uv:0.9.26 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /bin/uv
 # Venv at its final path: console-script shebangs are absolute, so it cannot move between stages.
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT=/app/.venv
