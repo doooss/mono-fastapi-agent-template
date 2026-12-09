@@ -3,8 +3,11 @@ name: PR Automation
 # PR 본문 / 라벨 자동화.
 #   commits: "## Changes" 의 commits 마커 블록을 PR 커밋 목록(type 별 분류 + 커밋 링크)으로 갱신
 #            + 본문의 `경로.md` 를 head 커밋 고정 blob 링크로 변환 (본문 수정(edited) 시에도 적용)
-#            + 제목 자동 관리: "<첫 커밋 제목> +N" (사람이 고친 제목은 유지)
+#            + 제목 자동 관리: "<대표 커밋 제목> +N". 마지막으로 설정한 제목을 본문 끝 `<!-- pr-title: auto=… -->` 에
+#              기록하고 현재 제목이 그와 같을 때만 갱신 → 사람이 고친 제목은 유지. 본문 · 제목은 한 번의 edit 로 저장
 #   labels : 변경 경로 라벨(.github/labeler.yml) + PR 제목 conventional type 라벨(type: feat 등)
+#            · 제목 / 커밋의 `!` 또는 BREAKING CHANGE → breaking-change
+#   title  : squash 머지 subject 가 될 PR 제목을 커밋 감사(commit-audit.mjs)와 같은 규칙으로 검사 — 위반 시 실패 (fork PR 포함)
 # GITHUB_TOKEN 으로 수정한 본문은 워크플로우를 재트리거하지 않으므로 루프 없음.
 
 on:
@@ -18,7 +21,6 @@ concurrency:
 permissions:
   contents: read
   pull-requests: write
-  issues: write
 
 jobs:
   commits:
@@ -39,32 +41,68 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
-      - name: Update commit list in PR body
+      - name: Update PR body and title
         run: |
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" > "$RUNNER_TEMP/commits.json"
-          gh pr view "$PR" --json body --jq .body > "$RUNNER_TEMP/body.md"
+          # 대입을 따로 해야 gh 실패가 step 실패로 드러난다 (VAR=$(…) cmd 형태는 종료 코드를 가린다).
+          # $(…) 가 끝 줄바꿈을 걷고 printf 가 하나만 붙인다 — pr-body.mjs 출력과 같은 끝 모양이라 재실행 때 본문이 자라지 않는다
+          body="$(gh pr view "$PR" --json body --jq .body)"
+          title="$(gh pr view "$PR" --json title --jq .title)"
+          printf '%s\n' "$body" > "$RUNNER_TEMP/body.md"
           node .github/scripts/pr-body.mjs "$RUNNER_TEMP/commits.json" "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/next.md"
-          if cmp -s "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/next.md"; then
-            echo "PR body unchanged"
+          # 바꿀 제목을 출력하고 next.md 에 auto 기록을 반영
+          PR_TITLE="$title" node .github/scripts/pr-body.mjs title "$RUNNER_TEMP/commits.json" "$RUNNER_TEMP/next.md" > "$RUNNER_TEMP/title.txt"
+          args=()
+          if ! cmp -s "$RUNNER_TEMP/body.md" "$RUNNER_TEMP/next.md"; then
+            args+=(--body-file "$RUNNER_TEMP/next.md")
+          fi
+          if [[ -s "$RUNNER_TEMP/title.txt" ]]; then
+            args+=(--title "$(cat "$RUNNER_TEMP/title.txt")")
+          fi
+          # 제목과 기록을 한 번에 저장 — 중간에 취소돼도 둘이 어긋나지 않는다
+          if (( ${#args[@]} > 0 )); then
+            gh pr edit "$PR" "${args[@]}"
           else
-            gh pr edit "$PR" --body-file "$RUNNER_TEMP/next.md"
+            echo "PR body and title unchanged"
           fi
 
-      - name: Update PR title
+  title:
+    name: PR title audit
+    # squash 머지하면 PR 제목이 기본 브랜치의 커밋 subject — 커밋 감사와 같은 규칙으로 PR 전체 변경에 대해 검사.
+    # 읽기만 하므로 fork PR 에도 실행. commits job 이 제목을 바꿀 수 있어 그 뒤에 실행. 제목 수정(edited)에도 다시 실행된다.
+    needs: commits
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      COMMIT_AUDIT_STRICT: ${{ vars.COMMIT_AUDIT_STRICT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Audit PR title
         run: |
-          # 자동 관리 제목만 "<첫 커밋 제목> +N" 으로 갱신. 사람이 고친 제목은 유지.
-          PR_TITLE="$(gh pr view "$PR" --json title --jq .title)" \
-            node .github/scripts/pr-body.mjs title "$RUNNER_TEMP/commits.json" > "$RUNNER_TEMP/title.txt"
-          if [[ -s "$RUNNER_TEMP/title.txt" ]]; then
-            gh pr edit "$PR" --title "$(cat "$RUNNER_TEMP/title.txt")"
-          else
-            echo "PR title unchanged"
-          fi
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/files" > "$RUNNER_TEMP/files.json"
+          title="$(gh pr view "$PR" --json title --jq .title)"
+          PR_TITLE="$title" node .github/scripts/commit-audit.mjs --pr-title "$RUNNER_TEMP/files.json"
 
   labels:
     # commits job 이 제목을 바꿀 수 있으므로 그 뒤에 현재 제목으로 type 라벨 결정
@@ -72,6 +110,11 @@ jobs:
     if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      # 없는 라벨을 만들며 붙이는 issues labels API
+      issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       # gh pr view/edit 는 기본적으로 로컬 git remote 로 repo 를 추론 — checkout 없는 job 에서 실패하므로 명시
@@ -85,18 +128,37 @@ jobs:
       - name: Type label from PR title
         run: |
           TITLE="$(gh pr view "$PR" --json title --jq .title)"
-          type="$(printf '%s' "$TITLE" | sed -nE 's/^([a-zA-Z]+)(\([^)]*\))?!?:.*/\1/p' | tr '[:upper:]' '[:lower:]')"
+          type="$(printf '%s' "$TITLE" | sed -nE 's/^([a-zA-Z]+)(\([^)]+\))?!?: +[^ ].*/\1/p' | tr '[:upper:]' '[:lower:]')"
+          # git · GitHub 기본 되돌리기 제목 (release.mjs GIT_REVERT_RE 와 같은 규칙)
+          if [[ -z "$type" ]] && grep -qE '^(Revert|Reapply) ".+"( (\+[0-9]+|\(#[0-9]+\)))*$' <<<"$TITLE"; then type=revert; fi
           case "$type" in
             feat|fix|perf|refactor|revert|docs|test|build|ci|style|chore) want="type: $type" ;;
-            *) want=""; echo "::warning::PR 제목이 Conventional Commits 형식이 아님: $TITLE" ;;
+            *)
+              want=""
+              # 워크플로 명령 이스케이프 (% → %25)
+              echo "::warning::PR 제목이 Conventional Commits 형식이 아님: ${TITLE//%/%25}"
+              ;;
           esac
           # 제목 type 이 바뀐 경우 이전 type 라벨 제거 (step shell = bash -eo pipefail)
-          for label in $(gh pr view "$PR" --json labels --jq '.labels[].name | select(startswith("type: ")) | sub("^type: "; "")'); do
-            if [[ "type: $label" != "$want" ]]; then
-              gh pr edit "$PR" --remove-label "type: $label"
+          # 목록을 변수로 먼저 받는다 — `for x in $(gh …)` 는 gh 실패를 가리고 공백이 든 라벨을 쪼갠다
+          type_labels="$(gh pr view "$PR" --json labels --jq '.labels[].name | select(startswith("type: "))')"
+          while IFS= read -r label; do
+            if [[ -n "$label" && "$label" != "$want" ]]; then
+              gh pr edit "$PR" --remove-label "$label"
             fi
-          done
+          done <<<"$type_labels"
           if [[ -n "$want" ]]; then
             # issues labels API 는 없는 라벨을 자동 생성
             gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f "labels[]=$want" --silent
+          fi
+          # 제목 · 커밋 subject 의 `type!:` / `type(scope)!:` 또는 커밋 본문의 `BREAKING CHANGE:` → breaking-change
+          # (.github/release.yml 노트 분류). 둘 다 없으면 제거.
+          # gh 출력은 변수로 받는다 — `gh … | grep -q` 는 grep 이 먼저 끝나 pipefail 로 거짓이 될 수 있다
+          messages="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --jq '.[].commit.message')"
+          subjects="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/commits" --jq '.[].commit.message | split("\n")[0]')"
+          labels="$(gh pr view "$PR" --json labels --jq '.labels[].name')"
+          if grep -qE '^[a-zA-Z]+(\([^)]+\))?!: +[^ ]' <<<"$TITLE" || grep -qE '^[a-zA-Z]+(\([^)]+\))?!: +[^ ]' <<<"$subjects" || grep -qE '^BREAKING[ -]CHANGE:' <<<"$messages"; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f "labels[]=breaking-change" --silent
+          elif grep -qx 'breaking-change' <<<"$labels"; then
+            gh pr edit "$PR" --remove-label breaking-change
           fi
