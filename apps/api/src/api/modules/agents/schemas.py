@@ -21,6 +21,24 @@ class AgentOut(BaseModel):
     model: str
     tools: list[str]
     subagents: list[str]
+    default_backend: str
+    backends: list[str]
+
+
+class SessionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    agent: str
+    backend: str
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class DeletedSessionOut(BaseModel):
+    id: str
+    deleted: bool = True
 
 
 class RunOut(BaseModel):

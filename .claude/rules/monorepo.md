@@ -7,6 +7,7 @@
 ```
 apps/
   api/                 FastAPI 앱 (project "api", import `api`) · migrations/ · VERSION · tests/
+  web/                 독립 웹 UI (Vite + React + TS + Tailwind, pnpm) · package.json · src/tests/
 packages/
   agent-core/          백엔드 무관 에이전트 런타임 (import `agent_core`)
   fastapi-common/      공유 FastAPI 인프라 (import `fastapi_common`)
@@ -26,8 +27,8 @@ fastapi-common ──► apps/*        agent-core ──► apps/*
 
 - lockfile = 루트 `uv.lock` 하나. `pip install` 쓰지 않는다. CI · 이미지 = `uv sync --locked`.
 - 워크스페이스 멤버는 editable 설치 — 패키지 수정은 빌드 없이 바로 반영된다.
-- `pyproject.toml` 의 `version` 은 올리지 않는다 (uv.lock 이 기록). 릴리스 버전 = `apps/*/VERSION` (릴리스 파이프라인이 기록).
-- uv 버전 (현재 0.13.13) 을 올리면 `.github/workflows/ci.yml` 의 `setup-uv` `version` · `docker/api.Dockerfile` 의 uv 이미지 태그 · 각 멤버 `pyproject.toml` 의 `uv_build` 범위 (`>=0.13.13,<0.14`) 를 같이 올린다.
+- `pyproject.toml` 의 `version` 은 올리지 않는다 (uv.lock 이 기록). 릴리스 버전 = Python 앱 `apps/*/VERSION`, Node 앱 `apps/*/package.json#version` (릴리스 파이프라인이 기록).
+- uv 버전 (현재 0.9.26) 을 올리면 `.github/workflows/ci.yml` 의 `setup-uv` `version` 과 `docker/api.Dockerfile` 의 uv 이미지 태그를 같이 올린다.
 - 앱 작업 디렉터리 = `apps/api` — `.env.<APP_ENV>` · SQLite 파일 · `alembic.ini` 기준.
 
 ## 명령

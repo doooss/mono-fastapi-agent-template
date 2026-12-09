@@ -12,7 +12,7 @@
 
 1. 엄밀함이 필요한 작업은 `/pstack:poteto-mode`(Cursor `/poteto-mode`)로 시작한다. 요청에 맞는 playbook(Bug fix, Feature, Refactoring, Investigation 등)의 단계를 그대로 따른다.
 2. 머지 전 독립 컨텍스트 리뷰를 받는다(`/pstack:interrogate`). 막는 결함을 고치고 다시 확인한다.
-3. 완료는 실제 산출물로 확인한다. 검사는 CI와 같은 `uv run poe check-types` · `uv run poe lint` · `uv run poe test` · `uv run poe test:e2e`, 동작은 `uv run poe dev:api`로 띄워 실제 요청으로 본다. 실행한 명령과 결과를 PR `Ship gate`에 남긴다.
+3. 완료는 실제 산출물로 확인한다. 검사는 CI와 같은 `uv run poe check-types` · `uv run poe lint` · `uv run poe test` · `uv run poe test:e2e` · `check-types:web` · `lint:web` · `test:web` · `build:web`, 동작은 `uv run poe dev` 로 띄워 실제 요청으로 본다. 실행한 명령과 결과를 PR `Ship gate`에 남긴다.
 4. 긴 작업을 멈추거나 이어받을 때는 Pause safely, Session pickup playbook을 쓴다. 진행 상태는 브랜치, 커밋, PR에 남긴다.
 
 ## 사람이 필요한 지점

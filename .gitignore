@@ -11,6 +11,9 @@ dist/
 build/
 *.egg-info/
 
+# Web / Node
+node_modules/
+
 # Local data
 *.sqlite
 *.sqlite-journal

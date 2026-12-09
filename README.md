@@ -14,18 +14,24 @@ context(같은 system prompt · 도구 정의 · 결과 자르기) · 관측(이
 
 ## 시작
 
-요구: [uv](https://docs.astral.sh/uv/) (Python 3.14 은 uv 가 설치). Node ≥22 는 `.github/scripts` 테스트에만.
+요구: [uv](https://docs.astral.sh/uv/) (Python 3.14 은 uv 가 설치), 웹 앱용 Node ≥22 + pnpm 11.
 
 ```bash
 uv sync
+uv run poe web:install
 cp apps/api/.env.example apps/api/.env.local     # ANTHROPIC_API_KEY 채우기
-uv run poe dev:api                               # 기동 시 SQLite 마이그레이션 자동 적용
+uv run poe dev                                   # API(:3000) + Web(:5173) 동시 실행
+# 또는 각각 따로:
+#   uv run poe dev:api                           # http://localhost:3000/v1
+#   uv run poe dev:web                           # http://localhost:5173
 ```
 
 | 주소 | 내용 |
 | --- | --- |
+| http://localhost:5173 | 에이전트 웹 화면 (`apps/web`, 개발 시 `/v1` → `:3000` 프록시) |
 | http://localhost:3000/v1/health | 헬스체크 (DB ping) |
-| http://localhost:3000/v1/agents | 에이전트 목록 |
+| http://localhost:3000/v1/agents | 에이전트 목록 (지원 백엔드 포함) |
+| http://localhost:3000/v1/sessions | 세션 목록 · 조회 · 삭제 |
 | http://localhost:3000/api · `/docs` | Swagger · ReDoc (basic auth `DOCS_USER` / `DOCS_PASSWORD`) |
 
 ```bash
@@ -40,9 +46,10 @@ curl -N http://localhost:3000/v1/agents/assistant/runs \
 
 ```
 apps/api/                    FastAPI 앱 — src/api/{main,settings}.py · modules/{agents,health} · migrations/ · tests/
+apps/web/                    독립 웹 UI (Vite + React + TS + Tailwind CSS) — 채팅 · 세션 · 실행 인스펙터
 packages/agent-core/         agent_core — 이벤트 계약 · Runner · 도구 · 관측 · backends/{messages,agent_sdk,managed} · testing
 packages/fastapi-common/     fastapi_common — settings · 로그 · request id · 응답 / 에러 envelope · DB · 문서
-docker/api.Dockerfile        (선택) 배포 이미지
+docker/                      api.Dockerfile · web.Dockerfile · compose.yml (분리 컨테이너 배포)
 docs/ci-cd.md                CI · 릴리스 · 배포
 .github/                     CI · PR 자동화 · 릴리스 · 배포
 .claude/                     에이전트 규칙 · pstack 플러그인 설정 (AGENTS.md 가 인덱스)
@@ -52,11 +59,13 @@ docs/ci-cd.md                CI · 릴리스 · 배포
 
 | 명령 | 역할 |
 | --- | --- |
-| `dev:api` · `start:api` | 개발 서버 (reload) · production 실행 |
-| `check-types` · `lint` · `test` · `test:e2e` | 검사 (CI 동일) — mypy strict · ruff · unit · HTTP + SQLite |
-| `lint:fix` · `format` | 자동 수정 |
+| `dev` · `dev:api` · `dev:web` · `start:api` | 전체 동시 실행 · API 개발 서버 · Web 개발 서버 · API production 실행 |
+| `web:install` · `build:web` | `apps/web` 의존성 설치 · 프로덕션 번들 빌드 |
+| `check-types` · `lint` · `test` · `test:e2e` | Python 검사 (CI 동일) — mypy strict · ruff · unit · HTTP + SQLite |
+| `check-types:web` · `lint:web` · `test:web` | Web 검사 (CI 동일) — tsc · eslint · vitest |
+| `lint:fix` · `format` | Python 자동 수정 |
 | `db:upgrade` · `db:revision "<msg>"` | 마이그레이션 적용 · 모델에서 새 리비전 |
-| `docker:build` | 로컬 이미지 (`api:local`) |
+| `docker:build` · `docker:build:web` | 로컬 이미지 (`api:local` · `web:local`) |
 
 ## 에이전트 만들기
 

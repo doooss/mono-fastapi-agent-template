@@ -30,7 +30,7 @@ _The commit list is filled in automatically when the PR is opened or pushed._
 
 <!-- Work through `/pstack:poteto-mode`. Each item = evidence you ran, not a claim -->
 
-- [ ] Local checks — `uv run poe check-types` · `uv run poe lint` · `uv run poe test` · `uv run poe test:e2e`
+- [ ] Local checks — `uv run poe check-types` · `uv run poe lint` · `uv run poe test` · `uv run poe test:e2e` · `check-types:web` · `lint:web` · `test:web` · `build:web`
 - [ ] Proved on the real artifact — ran it, not just "it compiles" (`principle-prove-it-works`)
 - [ ] Fresh-context review — blocking findings fixed (`/pstack:interrogate`)
 - [ ] Smallest change — no dead code, no restating comments (`/pstack:no-comments`)

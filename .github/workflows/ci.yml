@@ -99,3 +99,34 @@ jobs:
       # e2e = real SQLite file per test + Alembic migrations + scripted agent backend (no model calls)
       - name: Test (e2e)
         run: uv run poe test:e2e
+
+  verify-web:
+    name: Verify web (types / lint / test / build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Enable pnpm
+        run: corepack enable && corepack prepare pnpm@11.5.2 --activate
+
+      - name: Install
+        run: pnpm --dir apps/web install --frozen-lockfile
+
+      - name: Type check
+        run: pnpm --dir apps/web check-types
+
+      - name: Lint
+        run: pnpm --dir apps/web lint
+
+      - name: Test
+        run: pnpm --dir apps/web test
+
+      - name: Build
+        run: pnpm --dir apps/web build

@@ -3,7 +3,7 @@ from datetime import timedelta
 from typing import Any
 
 import anyio
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from agent_core import (
@@ -54,7 +54,11 @@ class AgentRunService:
         self._db = db
         self._runner = runner
         self.agents = dict(agents)
-        self._default_backend = default_backend
+        self.default_backend = default_backend
+
+    @property
+    def available_backends(self) -> list[str]:
+        return self._runner.backend_names
 
     def get_spec(self, name: str) -> AgentSpec:
         spec = self.agents.get(name)
@@ -78,28 +82,44 @@ class AgentRunService:
                         f"이 세션은 {row.backend} 백엔드로 시작되었습니다.",
                     )
                 backend = row.backend
+                session_id = row.id
             else:
-                backend = request.backend or self._default_backend
-                row = AgentSession(agent=spec.name, backend=backend, title=request.input[:50])
-                session.add(row)
+                backend = request.backend or self.default_backend
+                session_id = ""
             if backend not in self._runner.backend_names:
                 raise AppError(
                     400, "BACKEND_NOT_AVAILABLE", "사용할 수 없는 백엔드입니다.", backend
                 )
-            await session.commit()
-            session_id = row.id
+            if not session_id:
+                title = request.input.strip()[:50] or request.input[:50]
+                row = AgentSession(agent=spec.name, backend=backend, title=title)
+                session.add(row)
+                await session.commit()
+                session_id = row.id
         return session_id, await self._insert_run(session_id, request.input), backend
 
     async def _insert_run(self, session_id: str, prompt: str) -> str:
         for attempt in range(2):
             async with self._db.sessions() as session:
+                # Lock parent session row (FOR UPDATE on Postgres, no-op on SQLite) so a concurrent
+                # delete_session cannot race with inserting a new running run.
+                parent = await session.scalar(
+                    select(AgentSession).where(AgentSession.id == session_id).with_for_update()
+                )
+                if parent is None:
+                    raise AppError(404, "SESSION_NOT_FOUND", "세션을 찾을 수 없습니다.")
                 run = AgentRun(session_id=session_id, status="running", prompt=prompt)
                 session.add(run)
+                parent.updated_at = utcnow()
                 try:
                     await session.commit()
                     return run.id
                 except IntegrityError:
                     await session.rollback()
+            # Distinguish FK failure (concurrent session delete) from running-run unique conflict.
+            async with self._db.sessions() as session:
+                if await session.get(AgentSession, session_id) is None:
+                    raise AppError(404, "SESSION_NOT_FOUND", "세션을 찾을 수 없습니다.")
             if attempt == 0 and await self._reap_stale_run(session_id):
                 continue
             break
@@ -154,12 +174,17 @@ class AgentRunService:
         finally:
             # Runs on client disconnect too; shield so the cancelled stream still records the run.
             with anyio.CancelScope(shield=True):
-                await self._finish(run_id, final, recorded)
+                await self._finish(session_id, run_id, final, recorded)
 
     async def _finish(
-        self, run_id: str, final: AgentEvent | None, recorded: list[AgentRunEvent]
+        self,
+        session_id: str,
+        run_id: str,
+        final: AgentEvent | None,
+        recorded: list[AgentRunEvent],
     ) -> None:
-        values: dict[str, Any] = {"completed_at": utcnow(), "updated_at": utcnow()}
+        now = utcnow()
+        values: dict[str, Any] = {"completed_at": now, "updated_at": now}
         match final:
             case RunCompleted():
                 values |= {
@@ -178,12 +203,72 @@ class AgentRunService:
             case _:
                 values |= {"status": "cancelled", "stop_reason": "cancelled"}
         async with self._db.sessions() as session, session.begin():
-            await session.execute(
+            result = await session.execute(
                 update(AgentRun)
                 .where(AgentRun.id == run_id, AgentRun.status == "running")
                 .values(**values)
             )
-            session.add_all(recorded)
+            if getattr(result, "rowcount", 0):
+                await session.execute(
+                    update(AgentSession).where(AgentSession.id == session_id).values(updated_at=now)
+                )
+                session.add_all(recorded)
+
+    async def list_sessions(
+        self, query: PageQuery, *, agent: str | None = None
+    ) -> Page[AgentSession]:
+        async with self._db.sessions() as session:
+            stmt = select(AgentSession)
+            count_stmt = select(func.count()).select_from(AgentSession)
+            if agent:
+                stmt = stmt.where(AgentSession.agent == agent)
+                count_stmt = count_stmt.where(AgentSession.agent == agent)
+            total = await session.scalar(count_stmt)
+            rows = await session.scalars(
+                stmt.order_by(
+                    AgentSession.updated_at.desc(),
+                    AgentSession.created_at.desc(),
+                    AgentSession.id.desc(),
+                )
+                .offset(query.offset)
+                .limit(query.limit)
+            )
+            return Page.build(list(rows), total or 0, query)
+
+    async def get_session(self, session_id: str) -> AgentSession:
+        async with self._db.sessions() as session:
+            row = await session.get(AgentSession, session_id)
+            if row is None:
+                raise AppError(404, "SESSION_NOT_FOUND", "세션을 찾을 수 없습니다.")
+            return row
+
+    async def delete_session(self, session_id: str) -> None:
+        await self._reap_stale_run(session_id)
+        async with self._db.sessions() as session, session.begin():
+            # Lock the session row (Postgres FOR UPDATE) and delete atomically only when no
+            # running run exists, avoiding TOCTOU races with concurrent `_insert_run`.
+            locked = await session.scalar(
+                select(AgentSession.id).where(AgentSession.id == session_id).with_for_update()
+            )
+            if locked is None:
+                raise AppError(404, "SESSION_NOT_FOUND", "세션을 찾을 수 없습니다.")
+            has_running = exists(
+                select(1).where(
+                    AgentRun.session_id == AgentSession.id,
+                    AgentRun.status == "running",
+                )
+            )
+            result = await session.execute(
+                delete(AgentSession).where(AgentSession.id == session_id, ~has_running)
+            )
+            if not getattr(result, "rowcount", 0):
+                if await session.get(AgentSession, session_id) is None:
+                    raise AppError(404, "SESSION_NOT_FOUND", "세션을 찾을 수 없습니다.")
+                raise AppError(
+                    409,
+                    "RUN_IN_PROGRESS",
+                    "실행 중인 요청이 있어 세션을 삭제할 수 없습니다.",
+                )
 
     async def get_run(self, run_id: str) -> AgentRun:
         async with self._db.sessions() as session:

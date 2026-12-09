@@ -4,6 +4,7 @@ FastAPI 에이전트 백엔드 모노레포 템플릿. uv workspace + Python 3.1
 에이전트 런타임 하나를 세 백엔드(Messages API · Claude Agent SDK · Claude Managed Agents)로 돌리고, 출력은 같은 이벤트 계약 하나로 낸다.
 
 - `apps/api` — REST + SSE, port 3000, `/v1/*` (Swagger `/api`, ReDoc `/docs`)
+- `apps/web` — 독립 웹 UI (Vite + React + TypeScript + Tailwind CSS, port 5173, 개발 시 `/v1` → `:3000` 프록시)
 - `packages/agent-core` — 백엔드 무관 에이전트 런타임 (이벤트 · spec · 도구 · 관측 · 백엔드 3종)
 - `packages/fastapi-common` — 공유 인프라 (settings · 로그 · request id · 응답 / 에러 envelope · DB · 문서)
 
@@ -35,9 +36,13 @@ FastAPI 에이전트 백엔드 모노레포 템플릿. uv workspace + Python 3.1
 ## Commands
 
 ```bash
-uv sync                                  # 전체 워크스페이스 설치 (Python 3.14, .python-version)
+uv sync                                  # 전체 Python 워크스페이스 설치 (Python 3.14, .python-version)
+uv run poe web:install                   # apps/web 의존성 설치 (pnpm)
+uv run poe dev                           # API(:3000) + Web(:5173) 동시 실행
 uv run poe dev:api                       # http://localhost:3000/v1
+uv run poe dev:web                       # http://localhost:5173
 uv run poe check-types && uv run poe lint && uv run poe test && uv run poe test:e2e
+uv run poe check-types:web && uv run poe lint:web && uv run poe test:web && uv run poe build:web
 uv run poe db:upgrade                    # 마이그레이션 적용 · db:revision "<msg>" 새 리비전
 ```
 

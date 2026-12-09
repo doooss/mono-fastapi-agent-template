@@ -6,6 +6,10 @@
   - changed-files:
       - any-glob-to-any-file: apps/api/**
 
+'app: web':
+  - changed-files:
+      - any-glob-to-any-file: apps/web/**
+
 'pkg: agent-core':
   - changed-files:
       - any-glob-to-any-file: packages/agent-core/**
@@ -23,6 +27,8 @@
       - any-glob-to-any-file:
           - uv.lock
           - '**/pyproject.toml'
+          - '**/package.json'
+          - '**/pnpm-lock.yaml'
 
 # ─── 공용 (전 템플릿 동일 — common-agent-template 이 원본) ───
 'ci':
