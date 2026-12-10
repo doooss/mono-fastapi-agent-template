@@ -66,6 +66,37 @@ def test_sdk_stream_events_become_one_turn_with_merged_usage() -> None:
     assert not t.turn_open
 
 
+def test_sdk_cut_off_response_has_unknown_output_tokens() -> None:
+    # A cut stream ends with message_stop and no message_delta: message_start's output count
+    # is a placeholder, not what the response used.
+    t = StreamTranslator("m")
+    raw: list[dict[str, Any]] = [
+        {"type": "message_start", "message": {"usage": {"input_tokens": 5, "output_tokens": 1}}},
+        {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hel"}},
+        {"type": "message_stop"},
+    ]
+    end = [e for r in raw for e in t.on_event(r)][-1]
+    assert isinstance(end, TurnCompleted)
+    assert (end.stop_reason, end.usage.input_tokens, end.usage.output_tokens) == (None, 5, None)
+
+
+def test_sdk_cut_off_turn_after_a_full_one_has_unknown_output_tokens() -> None:
+    t = StreamTranslator("m")
+    raw: list[dict[str, Any]] = [
+        {"type": "message_start", "message": {"usage": {"input_tokens": 5, "output_tokens": 1}}},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "tool_use"},
+            "usage": {"output_tokens": 7},
+        },
+        {"type": "message_stop"},
+        {"type": "message_start", "message": {"usage": {"input_tokens": 9, "output_tokens": 1}}},
+        {"type": "message_stop"},
+    ]
+    ends = [e for r in raw for e in t.on_event(r) if isinstance(e, TurnCompleted)]
+    assert [e.usage.output_tokens for e in ends] == [7, None]
+
+
 def test_sdk_usage_never_sent_stays_unknown() -> None:
     t = StreamTranslator("m")
     raw: list[dict[str, Any]] = [

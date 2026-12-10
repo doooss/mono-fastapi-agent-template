@@ -81,6 +81,7 @@ class StreamTranslator:
         self.turn_open = False
         self._usage = Usage()
         self._stop: str | None = None
+        self._final = False  # a message_delta carried this response's final counts
 
     def on_event(self, event: dict[str, Any]) -> list[AgentEvent]:
         match event.get("type"):
@@ -89,6 +90,7 @@ class StreamTranslator:
                 self.turn_open = True
                 self._usage = _usage(event.get("message", {}).get("usage") or {})
                 self._stop = None
+                self._final = False
                 return [TurnStarted(turn=self.turn, model=self.model)]
             case "content_block_delta":
                 delta = event.get("delta", {})
@@ -96,10 +98,17 @@ class StreamTranslator:
                     return [TextDelta(text=delta["text"])]
             case "message_delta":
                 self._usage = _usage(event.get("usage") or {}, self._usage)
+                self._final = True
                 self._stop = (event.get("delta") or {}).get("stop_reason") or self._stop
             case "message_stop" if self.turn_open:
                 self.turn_open = False
-                return [TurnCompleted(turn=self.turn, stop_reason=self._stop, usage=self._usage)]
+                usage = self._usage
+                if not self._final:
+                    # Cut off (dropped connection, fallback): the CLI closes the message without
+                    # message_delta, so message_start's output count is all there is - not the
+                    # real one.
+                    usage = usage.model_copy(update={"output_tokens": None})
+                return [TurnCompleted(turn=self.turn, stop_reason=self._stop, usage=usage)]
             case _:
                 pass
         return []
