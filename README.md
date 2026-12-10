@@ -32,6 +32,7 @@ uv run poe dev                                   # API(:3000) + Web(:5173) 동�
 | http://localhost:3000/v1/health | 헬스체크 (DB ping) |
 | http://localhost:3000/v1/agents | 에이전트 목록 (지원 백엔드 포함) |
 | http://localhost:3000/v1/sessions | 세션 목록 · 조회 · 삭제 |
+| http://localhost:3000/v1/audit | 도구 호출 감사 기록 — 무엇을 어떤 판정으로 실행했는지(인자 · 결과는 가린 요약, 세션을 지워도 남음 · 보존 기간과 접근 권한은 배포하는 쪽이 정한다) |
 | http://localhost:3000/api · `/docs` | Swagger · ReDoc (basic auth `DOCS_USER` / `DOCS_PASSWORD`) |
 
 ```bash

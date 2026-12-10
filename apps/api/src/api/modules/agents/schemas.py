@@ -87,3 +87,20 @@ class RunEventOut(BaseModel):
     agent: str
     ts: float
     payload: dict[str, Any]
+
+
+class AuditOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    session_id: str
+    run_id: str
+    agent: str
+    call_id: str
+    tool: str
+    permission: str
+    status: str
+    args: dict[str, Any]
+    result_preview: str
+    duration_ms: int | None
+    ts: float

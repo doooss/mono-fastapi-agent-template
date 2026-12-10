@@ -110,6 +110,8 @@ class SubagentStarted(_Event):
     call_id: str
     name: str
     task: str
+    permission: Literal["allow", "approved"] = "allow"
+    """`approved` when a person approved this delegation (it was on an ask list)."""
 
 
 class SubagentCompleted(_Event):

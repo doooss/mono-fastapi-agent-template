@@ -63,3 +63,24 @@ class AgentRunEvent(Base):
     agent: Mapped[str] = mapped_column(Text)
     ts: Mapped[float] = mapped_column(Float)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
+class AgentToolAudit(IdMixin, TimestampMixin, Base):
+    """Who ran which tool with what verdict — redacted (`agent_core.audit`), never the content.
+
+    No foreign keys on purpose: rows outlive the session and run they describe.
+    """
+
+    __tablename__ = "agent_tool_audit"
+
+    session_id: Mapped[str] = mapped_column(String(32), index=True)
+    run_id: Mapped[str] = mapped_column(String(32), index=True)
+    agent: Mapped[str] = mapped_column(Text)
+    call_id: Mapped[str] = mapped_column(String(128))
+    tool: Mapped[str] = mapped_column(String(64), index=True)
+    permission: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16))
+    args: Mapped[dict[str, Any]] = mapped_column(JSON)
+    result_preview: Mapped[str] = mapped_column(Text, default="")
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ts: Mapped[float] = mapped_column(Float, index=True)

@@ -148,6 +148,7 @@ export interface SubagentStartedEvent extends BaseEvent {
   call_id: string;
   name: string;
   task: string;
+  permission?: 'allow' | 'approved';
 }
 
 export interface SubagentCompletedEvent extends BaseEvent {

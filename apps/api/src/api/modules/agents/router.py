@@ -6,6 +6,7 @@ from sse_starlette import EventSourceResponse, ServerSentEvent
 
 from api.modules.agents.schemas import (
     AgentOut,
+    AuditOut,
     DeletedSessionOut,
     RunEventOut,
     RunOut,
@@ -119,3 +120,20 @@ async def get_run(run_id: str, service: Service) -> StandardResponse[RunOut]:
 @router.get("/runs/{run_id}/events")
 async def list_run_events(run_id: str, service: Service) -> StandardResponse[list[RunEventOut]]:
     return ok([RunEventOut.model_validate(e) for e in await service.list_events(run_id)])
+
+
+@router.get("/audit")
+async def list_audit(
+    service: Service,
+    query: Annotated[PageQuery, Depends(page_query)],
+    session_id: Annotated[str | None, Query(max_length=32)] = None,
+    tool: Annotated[str | None, Query(max_length=64)] = None,
+) -> StandardResponse[Page[AuditOut]]:
+    """Tool calls with their verdict and outcome, newest first. Arguments and results are
+    redacted summaries; the full content stays in the run's events."""
+    page = await service.list_audit(query, session_id=session_id, tool=tool)
+    return ok(
+        Page[AuditOut](
+            items=[AuditOut.model_validate(r) for r in page.items], pagination=page.pagination
+        )
+    )

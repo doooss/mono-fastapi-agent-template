@@ -199,7 +199,10 @@ class RunContext:
             task = raw_input.get("task")
             await self.emit(
                 SubagentStarted(
-                    call_id=call_id, name=sub.name, task=task if isinstance(task, str) else ""
+                    call_id=call_id,
+                    name=sub.name,
+                    task=task if isinstance(task, str) else "",
+                    permission="approved" if approved else "allow",
                 )
             )
         else:

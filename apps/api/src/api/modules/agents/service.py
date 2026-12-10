@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator, Mapping
 from datetime import timedelta
 from typing import Any
@@ -10,17 +11,23 @@ from agent_core import (
     TERMINAL_EVENTS,
     AgentEvent,
     AgentSpec,
+    AuditRecord,
     RunCompleted,
     RunFailed,
     Runner,
     SessionState,
     TextDelta,
+    audit_records,
     pending_call_ids,
 )
-from api.modules.agents.models import AgentRun, AgentRunEvent, AgentSession
+from agent_core import (
+    audit_text_field as text_field,
+)
+from api.modules.agents.models import AgentRun, AgentRunEvent, AgentSession, AgentToolAudit
 from api.modules.agents.schemas import RunRequest
 from fastapi_common import AppError, Database, Page, PageQuery, utcnow
 
+logger = logging.getLogger(__name__)
 _ENVELOPE = {"run_id", "seq", "ts", "agent", "type"}
 
 
@@ -173,6 +180,7 @@ class AgentRunService:
     ) -> AsyncIterator[AgentEvent]:
         final: AgentEvent | None = None
         recorded: list[AgentRunEvent] = []
+        seen: list[AgentEvent] = []
         try:
             async for event in self._runner.stream(
                 spec=spec,
@@ -183,6 +191,7 @@ class AgentRunService:
                 approvals=approvals,
             ):
                 if not isinstance(event, TextDelta):
+                    seen.append(event)
                     recorded.append(
                         AgentRunEvent(
                             run_id=run_id,
@@ -199,7 +208,8 @@ class AgentRunService:
         finally:
             # Runs on client disconnect too; shield so the cancelled stream still records the run.
             with anyio.CancelScope(shield=True):
-                await self._finish(session_id, run_id, final, recorded)
+                audit = _audit(session_id, run_id, seen)
+                await self._finish(session_id, run_id, final, recorded, audit)
 
     async def _finish(
         self,
@@ -207,6 +217,7 @@ class AgentRunService:
         run_id: str,
         final: AgentEvent | None,
         recorded: list[AgentRunEvent],
+        audit: list[AgentToolAudit],
     ) -> None:
         now = utcnow()
         values: dict[str, Any] = {"completed_at": now, "updated_at": now}
@@ -238,6 +249,15 @@ class AgentRunService:
                     update(AgentSession).where(AgentSession.id == session_id).values(updated_at=now)
                 )
                 session.add_all(recorded)
+            # Even for a run that was reaped meanwhile: its tools still ran. In a savepoint: a
+            # row the database rejects must not undo finishing the run.
+            if audit:
+                await session.flush()  # the run's own rows fail here, outside the guard
+                try:
+                    async with session.begin_nested():
+                        session.add_all(audit)
+                except Exception:
+                    logger.exception("audit rows not written", extra={"run_id": run_id})
 
     async def list_sessions(
         self, query: PageQuery, *, agent: str | None = None
@@ -317,6 +337,28 @@ class AgentRunService:
             )
             return Page.build(list(rows), total or 0, query)
 
+    async def list_audit(
+        self, query: PageQuery, *, session_id: str | None = None, tool: str | None = None
+    ) -> Page[AgentToolAudit]:
+        """Newest first. Kept after the session is deleted."""
+        async with self._db.sessions() as session:
+            where = []
+            if session_id:
+                where.append(AgentToolAudit.session_id == session_id)
+            if tool:
+                where.append(AgentToolAudit.tool == tool)
+            total = await session.scalar(
+                select(func.count()).select_from(AgentToolAudit).where(*where)
+            )
+            rows = await session.scalars(
+                select(AgentToolAudit)
+                .where(*where)
+                .order_by(AgentToolAudit.ts.desc(), AgentToolAudit.id.desc())
+                .offset(query.offset)
+                .limit(query.limit)
+            )
+            return Page.build(list(rows), total or 0, query)
+
     async def list_events(self, run_id: str) -> list[AgentRunEvent]:
         await self.get_run(run_id)
         async with self._db.sessions() as session:
@@ -326,3 +368,31 @@ class AgentRunService:
                 .order_by(AgentRunEvent.seq)
             )
             return list(rows)
+
+
+def _audit(session_id: str, run_id: str, events: list[AgentEvent]) -> list[AgentToolAudit]:
+    """Audit rows for a run. Never in the way of finishing it: a failure here is logged."""
+    try:
+        return _audit_rows(session_id, run_id, audit_records(events))
+    except Exception:
+        logger.exception("audit rows not built", extra={"run_id": run_id})
+        return []
+
+
+def _audit_rows(session_id: str, run_id: str, records: list[AuditRecord]) -> list[AgentToolAudit]:
+    return [
+        AgentToolAudit(
+            session_id=session_id,
+            run_id=run_id,
+            **(
+                vars(record)
+                | {
+                    # The model picks names and ids: keep the columns' bounds and encoding.
+                    "tool": text_field(record.tool, 64),
+                    "call_id": text_field(record.call_id, 128),
+                    "agent": text_field(record.agent, 4096),
+                }
+            ),
+        )
+        for record in records
+    ]

@@ -1,5 +1,7 @@
 """Backend-neutral agent runtime: one spec, one event stream, three interchangeable backends."""
 
+from agent_core.audit import AuditRecord, audit_records
+from agent_core.audit import text_field as audit_text_field
 from agent_core.events import (
     TERMINAL_EVENTS,
     AgentEvent,
@@ -41,6 +43,7 @@ __all__ = [
     "AgentEvent",
     "AgentSpec",
     "ApprovalRequested",
+    "AuditRecord",
     "Backend",
     "BackendError",
     "BackendResult",
@@ -73,6 +76,8 @@ __all__ = [
     "TurnStarted",
     "Usage",
     "Verdict",
+    "audit_records",
+    "audit_text_field",
     "decide",
     "pending_call_ids",
     "tool",
