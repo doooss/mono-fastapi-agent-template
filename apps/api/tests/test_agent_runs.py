@@ -1,13 +1,13 @@
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
+from typing import Any, get_args
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import func, select, update
+from sqlalchemy import String, func, select, update
 
-from agent_core import AgentSpec, Backend, BackendError, ToolInput, tool
+from agent_core import AgentSpec, Backend, BackendError, StopReason, ToolInput, tool
 from agent_core.testing import ScriptedBackend, ScriptedTurn
 from api.modules.agents.models import AgentRun, AgentRunEvent
 from fastapi_common import utcnow
@@ -265,3 +265,11 @@ async def test_a_run_waits_for_approval_and_a_later_request_answers_it_by_call_i
         again = await run(c, {"session_id": session_id, "approvals": {call_id: "approve"}})
         assert again.json()["code"] == "APPROVAL_MISMATCH"
         assert sent == ["hi"]
+
+
+def test_every_stop_reason_fits_the_run_column() -> None:
+    # SQLite ignores VARCHAR lengths; Postgres rejects the run's final update instead.
+    column = AgentRun.__table__.c.stop_reason.type
+    assert isinstance(column, String)
+    assert column.length is not None
+    assert max(len(reason) for reason in get_args(StopReason)) <= column.length

@@ -38,7 +38,7 @@ class AgentRun(IdMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(16))  # running | completed | failed | cancelled
     prompt: Mapped[str] = mapped_column(Text)
     output: Mapped[str | None] = mapped_column(Text, nullable=True)
-    stop_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    stop_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     turns: Mapped[int] = mapped_column(Integer, default=0)
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)
