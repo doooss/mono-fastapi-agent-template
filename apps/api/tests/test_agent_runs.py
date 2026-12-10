@@ -1,15 +1,27 @@
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Any
+from typing import Any, get_args
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import func, select, update
+from sqlalchemy import String, func, select, update
 
-from agent_core import Backend, BackendError
-from agent_core.testing import ScriptedBackend
-from api.modules.agents.models import AgentRun, AgentRunEvent
+from agent_core import (
+    AgentSpec,
+    Backend,
+    BackendError,
+    Risk,
+    StopReason,
+    ToolCall,
+    ToolInput,
+    Usage,
+    tool,
+)
+from agent_core.audit import AuditRecord, AuditStatus
+from agent_core.testing import ScriptedBackend, ScriptedTurn
+from api.modules.agents import service as service_module
+from api.modules.agents.models import AgentRun, AgentRunEvent, AgentToolAudit
 from fastapi_common import utcnow
 
 pytestmark = pytest.mark.e2e
@@ -75,7 +87,7 @@ async def test_request_errors_use_the_error_envelope(client: httpx.AsyncClient) 
 
 
 async def test_backend_failure_streams_run_failed_and_marks_the_run(
-    make_app: Callable[[dict[str, Backend]], FastAPI], parse_sse: Sse
+    make_app: Callable[..., FastAPI], parse_sse: Sse
 ) -> None:
     failing = ScriptedBackend({}, fail_with=BackendError("UPSTREAM_UNAVAILABLE", "down"))
     app = make_app({"messages": failing})
@@ -120,6 +132,8 @@ async def test_a_running_run_blocks_its_session_until_it_goes_stale(
     assert (blocked.status_code, blocked.json()["code"]) == (409, "RUN_IN_PROGRESS")
     assert resumed.status_code == 200
     assert (reaped["status"], reaped["error_code"]) == ("failed", "RUN_INTERRUPTED")
+    # It used an unknown amount: not a known 0.
+    assert reaped["input_tokens"] is None
 
 
 async def test_agents_and_sessions_support_listing_reading_and_cascading_delete(
@@ -203,3 +217,235 @@ async def test_delete_session_rejects_active_run_and_allows_stale_run(
 
         deleted = await c.delete(f"/v1/sessions/{session_id}")
         assert deleted.status_code == 200
+
+
+class NoteInput(ToolInput):
+    text: str
+
+
+sent: list[str] = []
+
+
+@tool()  # undeclared risk: needs approval
+async def send_note(args: NoteInput) -> str:
+    """Send a note."""
+    sent.append(args.text)
+    return "sent"
+
+
+async def test_a_run_waits_for_approval_and_a_later_request_answers_it_by_call_id(
+    make_app: Callable[..., FastAPI], parse_sse: Sse
+) -> None:
+    sent.clear()
+    spec = AgentSpec(
+        name="assistant",
+        description="d",
+        model="m",
+        instructions=("x",),
+        tools=(send_note,),
+    )
+    script = ScriptedBackend(
+        {
+            "assistant": [
+                ScriptedTurn(tool_calls=[("send_note", {"text": "hi"})]),
+                ScriptedTurn(text="ok"),
+            ]
+        }
+    )
+    app = make_app({"messages": script}, {"assistant": spec})
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c,
+    ):
+        first = await run(c, {"input": "send it"})
+        events = parse_sse(first.text)
+        asked = [e for e in events if e["type"] == "approval.requested"]
+        assert [(e["name"], e["permission"]) for e in asked] == [("send_note", "ask")]
+        assert events[-1]["stop_reason"] == "approval_required"
+        assert sent == []
+        session_id = first.headers["x-session-id"]
+        call_id = asked[0]["call_id"]
+
+        stale = await run(c, {"session_id": session_id, "approvals": {"other": "approve"}})
+        assert (stale.status_code, stale.json()["code"]) == (409, "APPROVAL_MISMATCH")
+        no_session = await run(c, {"approvals": {call_id: "approve"}})
+        assert no_session.status_code == 400
+
+        resumed = await run(c, {"session_id": session_id, "approvals": {call_id: "approve"}})
+        resumed_events = parse_sse(resumed.text)
+        assert sent == ["hi"]
+        assert resumed_events[-1]["stop_reason"] == "end_turn"
+        # Answered once: the same answer again matches nothing.
+        again = await run(c, {"session_id": session_id, "approvals": {call_id: "approve"}})
+        assert again.json()["code"] == "APPROVAL_MISMATCH"
+        assert sent == ["hi"]
+
+        # The audit trail keeps the verdicts, redacts content and outlives the session.
+        assert (await c.delete(f"/v1/sessions/{session_id}")).status_code == 200
+        audit = (await c.get("/v1/audit", params={"session_id": session_id})).json()["data"]
+        rows = [(r["tool"], r["permission"], r["status"], r["args"]) for r in audit["items"]]
+        assert rows == [
+            ("send_note", "approved", "ok", {"text": "[redacted body]"}),
+            ("send_note", "ask", "waiting", {"text": "[redacted body]"}),
+        ]
+
+
+def _length(column: Any) -> int:
+    assert isinstance(column.type, String)
+    assert column.type.length is not None
+    return column.type.length
+
+
+@pytest.mark.parametrize(
+    ("column", "values"),
+    [
+        (AgentRun.__table__.c.stop_reason, get_args(StopReason)),
+        (
+            AgentToolAudit.__table__.c.permission,
+            (*get_args(ToolCall.model_fields["permission"].annotation), "unknown"),
+        ),
+        (AgentToolAudit.__table__.c.status, get_args(AuditStatus)),
+    ],
+    ids=["stop_reason", "audit_permission", "audit_status"],
+)
+def test_every_value_fits_its_column(column: Any, values: tuple[str, ...]) -> None:
+    # SQLite ignores VARCHAR lengths; Postgres rejects the run's final write instead.
+    assert values
+    assert max(len(v) for v in values) <= _length(column)
+
+
+def test_audit_columns_never_carry_what_the_database_rejects() -> None:
+    # The model picks tool names and ids: NUL breaks Postgres text, a lone surrogate UTF-8.
+    record = AuditRecord(
+        agent="main\x00",
+        call_id="c\ud83d",
+        tool="t\x00" * 100,
+        permission="allow",
+        status="ok",
+        args={},
+    )
+    (row,) = service_module._audit_rows("s", "r", [record])
+    for value in (row.agent, row.call_id, row.tool):
+        value.encode("utf-8")
+        assert "\x00" not in value
+    assert len(row.tool) <= 64
+
+
+def test_an_audit_failure_never_blocks_finishing_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(events: object) -> list[object]:
+        raise ValueError("bad event")
+
+    monkeypatch.setattr(service_module, "audit_records", broken)
+    assert service_module._audit("s", "r", []) == []
+
+
+async def test_a_reaped_run_still_leaves_its_audit_rows(
+    make_app: Callable[..., FastAPI], parse_sse: Sse
+) -> None:
+    holder: dict[str, FastAPI] = {}
+
+    @tool(risk=Risk.READ)
+    async def slow_lookup(args: NoteInput) -> str:
+        """Look up; meanwhile another instance reaps the run as stale."""
+        async with holder["app"].state.db.sessions() as s, s.begin():
+            await s.execute(
+                update(AgentRun).where(AgentRun.status == "running").values(status="failed")
+            )
+        return "found"
+
+    spec = AgentSpec(
+        name="assistant", description="d", model="m", instructions=("x",), tools=(slow_lookup,)
+    )
+    script = ScriptedBackend(
+        {
+            "assistant": [
+                ScriptedTurn(tool_calls=[("slow_lookup", {"text": "q"})]),
+                ScriptedTurn(text="ok"),
+            ]
+        }
+    )
+    app = holder["app"] = make_app({"messages": script}, {"assistant": spec})
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c,
+    ):
+        response = await run(c, {"input": "go"})
+        assert response.status_code == 200
+        session_id = response.headers["x-session-id"]
+        audit = (await c.get("/v1/audit", params={"session_id": session_id})).json()["data"]
+    assert [(r["tool"], r["status"]) for r in audit["items"]] == [("slow_lookup", "ok")]
+
+
+async def test_an_audit_row_the_database_rejects_never_blocks_finishing_the_run(
+    make_app: Callable[[dict[str, Backend] | None], FastAPI], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unwritable(session_id: str, run_id: str, events: object) -> list[AgentToolAudit]:
+        row = AgentToolAudit(
+            session_id=session_id,
+            run_id=run_id,
+            agent="main",
+            call_id="c",
+            tool="t",
+            permission="allow",
+            status="ok",
+            args={},
+            result_preview="\ud83d",  # not encodable: the INSERT fails (a future bug's stand-in)
+            ts=0.0,
+        )
+        return [row]
+
+    monkeypatch.setattr(service_module, "_audit", unwritable)
+    app = make_app(None)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c,
+    ):
+        response = await run(c, {"input": "hi"})
+        session_id = response.headers["x-session-id"]
+        runs = (await c.get(f"/v1/sessions/{session_id}/runs")).json()["data"]
+        audit = (await c.get("/v1/audit", params={"session_id": session_id})).json()["data"]
+    assert response.status_code == 200
+    assert [r["status"] for r in runs["items"]] == ["completed"]
+    assert audit["items"] == []
+
+
+@pytest.mark.parametrize(
+    ("usages", "expected"),
+    [
+        # Never reported: unknown, not 0.
+        ((Usage(), Usage()), (None, None, False)),
+        # One call reported, one did not: the total is a lower bound.
+        ((Usage(input_tokens=3, output_tokens=1), Usage()), (3, 1, True)),
+    ],
+    ids=["unreported", "partial"],
+)
+async def test_runs_record_unreported_usage_as_unknown(
+    make_app: Callable[..., FastAPI],
+    usages: tuple[Usage, Usage],
+    expected: tuple[int | None, int | None, bool],
+) -> None:
+    @tool(risk=Risk.READ)
+    async def lookup(args: NoteInput) -> str:
+        """Look up."""
+        return "found"
+
+    spec = AgentSpec(
+        name="assistant", description="d", model="m", instructions=("x",), tools=(lookup,)
+    )
+    script = ScriptedBackend(
+        {
+            "assistant": [
+                ScriptedTurn(tool_calls=[("lookup", {"text": "q"})], usage=usages[0]),
+                ScriptedTurn(text="ok", usage=usages[1]),
+            ]
+        }
+    )
+    app = make_app({"messages": script}, {"assistant": spec})
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c,
+    ):
+        response = await run(c, {"input": "go"})
+        session_id = response.headers["x-session-id"]
+        (row,) = (await c.get(f"/v1/sessions/{session_id}/runs")).json()["data"]["items"]
+    assert (row["input_tokens"], row["output_tokens"], row["usage_partial"]) == expected

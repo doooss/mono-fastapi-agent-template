@@ -54,12 +54,21 @@ CLAIM_TIMEOUT_S = 30.0
 
 
 def _usage(raw: dict[str, Any], base: Usage | None = None) -> Usage:
+    """message_start's counts, updated by message_delta's. A count never sent stays None; a 0
+    in a later delta does not wipe a count already known."""
     current = base or Usage()
+
+    def pick(key: str, old: int | None) -> int | None:
+        value = raw.get(key)
+        if not isinstance(value, int) or (value == 0 and old is not None):
+            return old
+        return value
+
     return Usage(
-        input_tokens=raw.get("input_tokens") or current.input_tokens,
-        output_tokens=raw.get("output_tokens") or current.output_tokens,
-        cache_read_tokens=raw.get("cache_read_input_tokens") or current.cache_read_tokens,
-        cache_write_tokens=raw.get("cache_creation_input_tokens") or current.cache_write_tokens,
+        input_tokens=pick("input_tokens", current.input_tokens),
+        output_tokens=pick("output_tokens", current.output_tokens),
+        cache_read_tokens=pick("cache_read_input_tokens", current.cache_read_tokens),
+        cache_write_tokens=pick("cache_creation_input_tokens", current.cache_write_tokens),
     )
 
 
@@ -72,6 +81,7 @@ class StreamTranslator:
         self.turn_open = False
         self._usage = Usage()
         self._stop: str | None = None
+        self._final = False  # a message_delta carried this response's final counts
 
     def on_event(self, event: dict[str, Any]) -> list[AgentEvent]:
         match event.get("type"):
@@ -80,6 +90,7 @@ class StreamTranslator:
                 self.turn_open = True
                 self._usage = _usage(event.get("message", {}).get("usage") or {})
                 self._stop = None
+                self._final = False
                 return [TurnStarted(turn=self.turn, model=self.model)]
             case "content_block_delta":
                 delta = event.get("delta", {})
@@ -87,10 +98,17 @@ class StreamTranslator:
                     return [TextDelta(text=delta["text"])]
             case "message_delta":
                 self._usage = _usage(event.get("usage") or {}, self._usage)
+                self._final = True
                 self._stop = (event.get("delta") or {}).get("stop_reason") or self._stop
             case "message_stop" if self.turn_open:
                 self.turn_open = False
-                return [TurnCompleted(turn=self.turn, stop_reason=self._stop, usage=self._usage)]
+                usage = self._usage
+                if not self._final:
+                    # Cut off (dropped connection, fallback): the CLI closes the message without
+                    # message_delta, so message_start's output count is all there is - not the
+                    # real one.
+                    usage = usage.model_copy(update={"output_tokens": None})
+                return [TurnCompleted(turn=self.turn, stop_reason=self._stop, usage=usage)]
             case _:
                 pass
         return []
@@ -165,16 +183,25 @@ class CallIds:
 
 class AgentSdkBackend:
     name = "agent_sdk"
+    # A CLI process cannot leave a tool call unanswered between runs: calls that need approval
+    # are refused instead (see agent_core.permissions).
+    supports_approval = False
 
     def __init__(self, *, api_key: str | None, workdir: Path) -> None:
         self._env = {"ANTHROPIC_API_KEY": api_key} if api_key else {}
         self._workdir = workdir
 
-    async def run(self, ctx: RunContext, prompt: str, state: SessionState | None) -> BackendResult:
+    async def run(
+        self, ctx: RunContext, prompt: str | None, state: SessionState | None
+    ) -> BackendResult:
+        if prompt is None:
+            raise BackendError(
+                "NOTHING_TO_RESUME", "이 백엔드는 승인 대기 후 재개를 지원하지 않습니다."
+            )
         spec = ctx.spec
         call_ids = CallIds()
         fatal: list[BackendError] = []
-        tools = [self._sdk_tool(ctx, t, call_ids, fatal) for t in ctx.tools.values()]
+        tools = [self._sdk_tool(ctx, t, call_ids, fatal) for t in ctx.offered_tools]
         self._workdir.mkdir(parents=True, exist_ok=True)
         resume = (state or {}).get("sdk_session_id")
         if resume and not await asyncio.to_thread(self._transcript_exists, resume):
@@ -189,7 +216,7 @@ class AgentSdkBackend:
             system_prompt=system_prompt(spec),
             tools=[],
             mcp_servers={SERVER: create_sdk_mcp_server(name=SERVER, tools=tools)} if tools else {},
-            allowed_tools=[TOOL_PREFIX + name for name in ctx.tools],
+            allowed_tools=[TOOL_PREFIX + t.name for t in ctx.offered_tools],
             permission_mode="dontAsk",
             # Isolation: no CLAUDE.md / settings, no user-scope MCP servers, and the prompt is
             # sent as data — otherwise `@/path` would read local files and `/cmd` would run.

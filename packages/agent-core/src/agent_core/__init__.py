@@ -1,8 +1,11 @@
 """Backend-neutral agent runtime: one spec, one event stream, three interchangeable backends."""
 
+from agent_core.audit import AuditRecord, audit_records
+from agent_core.audit import text_field as audit_text_field
 from agent_core.events import (
     TERMINAL_EVENTS,
     AgentEvent,
+    ApprovalRequested,
     ContextCompacted,
     ContextEdited,
     RunCompleted,
@@ -18,16 +21,19 @@ from agent_core.events import (
     TurnStarted,
     Usage,
 )
+from agent_core.permissions import Decision, PermissionPolicy, Risk, Verdict, decide
 from agent_core.runtime import (
     Backend,
     BackendError,
     BackendResult,
     InMemorySessionStore,
+    PendingCall,
     RunContext,
     Runner,
     SessionState,
     SessionStore,
     ToolOutcome,
+    pending_call_ids,
 )
 from agent_core.spec import AgentSpec, ContextPolicy, LoopPolicy
 from agent_core.tools import ToolInput, ToolSpec, tool
@@ -36,14 +42,20 @@ __all__ = [
     "TERMINAL_EVENTS",
     "AgentEvent",
     "AgentSpec",
+    "ApprovalRequested",
+    "AuditRecord",
     "Backend",
     "BackendError",
     "BackendResult",
     "ContextCompacted",
     "ContextEdited",
     "ContextPolicy",
+    "Decision",
     "InMemorySessionStore",
     "LoopPolicy",
+    "PendingCall",
+    "PermissionPolicy",
+    "Risk",
     "RunCompleted",
     "RunContext",
     "RunFailed",
@@ -63,5 +75,10 @@ __all__ = [
     "TurnCompleted",
     "TurnStarted",
     "Usage",
+    "Verdict",
+    "audit_records",
+    "audit_text_field",
+    "decide",
+    "pending_call_ids",
     "tool",
 ]

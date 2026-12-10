@@ -1,4 +1,11 @@
-export type StopReason = 'end_turn' | 'max_turns' | 'refusal' | 'budget' | 'cancelled';
+export type StopReason =
+  | 'end_turn'
+  | 'max_turns'
+  | 'refusal'
+  | 'budget'
+  | 'cancelled'
+  /** 사람 승인을 기다리는 도구 호출에서 멈췄다 — 다음 요청의 approvals 로 이어 간다 */
+  | 'approval_required';
 
 export type RunStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -38,10 +45,15 @@ export interface SessionOut {
   updated_at: string;
 }
 
+export type ApprovalAnswer = 'approve' | 'deny';
+
 export interface RunRequest {
-  input: string;
+  /** 새 메시지. 없으면 approvals 만 답하고 이어 간다 */
+  input?: string;
   session_id?: string | null;
   backend?: string | null;
+  /** 멈춘 도구 호출에 대한 답 — call_id 로 맞춘다. 빠진 호출은 거부된다 */
+  approvals?: Record<string, ApprovalAnswer>;
 }
 
 export interface RunOut {
@@ -53,10 +65,13 @@ export interface RunOut {
   stop_reason: string | null;
   error_code: string | null;
   turns: number;
-  input_tokens: number;
-  output_tokens: number;
-  cache_read_tokens: number;
-  cache_write_tokens: number;
+  /** null: the provider never reported that count. */
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  /** Some model calls did not report usage: the totals are a lower bound. */
+  usage_partial?: boolean;
   duration_ms: number | null;
   created_at: string;
   completed_at: string | null;
@@ -70,12 +85,15 @@ export interface RunEventOut {
   payload: Record<string, unknown>;
 }
 
+/** A count the provider did not send is null, not 0. */
 export interface Usage {
-  input_tokens: number;
-  output_tokens: number;
-  cache_read_tokens: number;
-  cache_write_tokens: number;
-  context_tokens?: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  context_tokens?: number | null;
+  /** A total where some model calls did not report a count: a lower bound. */
+  partial?: boolean;
 }
 
 interface BaseEvent {
@@ -96,6 +114,8 @@ export interface TurnStartedEvent extends BaseEvent {
   type: 'turn.started';
   turn: number;
   model: string;
+  /** > 1: the earlier attempt at this turn never completed; its text is void. */
+  attempt?: number;
 }
 
 export interface TextDeltaEvent extends BaseEvent {
@@ -115,7 +135,12 @@ export interface ToolCallEvent extends BaseEvent {
   call_id: string;
   name: string;
   input: Record<string, unknown>;
+  /** 권한 판정 — allow 가 아니면 도구는 실행되지 않았다. 이전 기록에는 없다 */
+  permission?: ToolPermission;
 }
+
+/** allow: 정책으로 실행, approved: 사람이 승인해 실행, 나머지는 실행되지 않았다 */
+export type ToolPermission = 'allow' | 'approved' | 'ask' | 'human_only' | 'deny';
 
 export interface ToolResultEvent extends BaseEvent {
   type: 'tool.result';
@@ -131,6 +156,7 @@ export interface SubagentStartedEvent extends BaseEvent {
   call_id: string;
   name: string;
   task: string;
+  permission?: 'allow' | 'approved';
 }
 
 export interface SubagentCompletedEvent extends BaseEvent {
@@ -163,6 +189,15 @@ export interface RunCompletedEvent extends BaseEvent {
   duration_ms: number;
 }
 
+export interface ApprovalRequestedEvent extends BaseEvent {
+  type: 'approval.requested';
+  call_id: string;
+  name: string;
+  input: Record<string, unknown>;
+  permission: 'ask' | 'human_only';
+  reason: string;
+}
+
 export interface RunFailedEvent extends BaseEvent {
   type: 'run.failed';
   code: string;
@@ -171,6 +206,7 @@ export interface RunFailedEvent extends BaseEvent {
 
 export type AgentEvent =
   | RunStartedEvent
+  | ApprovalRequestedEvent
   | TurnStartedEvent
   | TextDeltaEvent
   | TurnCompletedEvent

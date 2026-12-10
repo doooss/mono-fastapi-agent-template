@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator, Mapping
 from datetime import timedelta
 from typing import Any
@@ -10,16 +11,23 @@ from agent_core import (
     TERMINAL_EVENTS,
     AgentEvent,
     AgentSpec,
+    AuditRecord,
     RunCompleted,
     RunFailed,
     Runner,
     SessionState,
     TextDelta,
+    audit_records,
+    pending_call_ids,
 )
-from api.modules.agents.models import AgentRun, AgentRunEvent, AgentSession
+from agent_core import (
+    audit_text_field as text_field,
+)
+from api.modules.agents.models import AgentRun, AgentRunEvent, AgentSession, AgentToolAudit
 from api.modules.agents.schemas import RunRequest
 from fastapi_common import AppError, Database, Page, PageQuery, utcnow
 
+logger = logging.getLogger(__name__)
 _ENVELOPE = {"run_id", "seq", "ts", "agent", "type"}
 
 
@@ -83,6 +91,17 @@ class AgentRunService:
                     )
                 backend = row.backend
                 session_id = row.id
+                if request.approvals:
+                    # Match by call id only: an answer to a call the session is not waiting on
+                    # (stale card, another tab answered first) must not approve anything. The
+                    # Runner checks again against the state it loads, closing the race here.
+                    waiting = set(pending_call_ids(row.state))
+                    if not waiting or not set(request.approvals) <= waiting:
+                        raise AppError(
+                            409,
+                            "APPROVAL_MISMATCH",
+                            "승인을 기다리는 도구 호출과 맞지 않습니다. 다시 불러온 뒤 시도하세요.",
+                        )
             else:
                 backend = request.backend or self.default_backend
                 session_id = ""
@@ -91,12 +110,13 @@ class AgentRunService:
                     400, "BACKEND_NOT_AVAILABLE", "사용할 수 없는 백엔드입니다.", backend
                 )
             if not session_id:
-                title = request.input.strip()[:50] or request.input[:50]
+                text = request.input or ""
+                title = text.strip()[:50] or text[:50]
                 row = AgentSession(agent=spec.name, backend=backend, title=title)
                 session.add(row)
                 await session.commit()
                 session_id = row.id
-        return session_id, await self._insert_run(session_id, request.input), backend
+        return session_id, await self._insert_run(session_id, request.input or ""), backend
 
     async def _insert_run(self, session_id: str, prompt: str) -> str:
         for attempt in range(2):
@@ -149,15 +169,29 @@ class AgentRunService:
             return bool(getattr(result, "rowcount", 0))
 
     async def stream(
-        self, *, spec: AgentSpec, session_id: str, run_id: str, backend: str, prompt: str
+        self,
+        *,
+        spec: AgentSpec,
+        session_id: str,
+        run_id: str,
+        backend: str,
+        prompt: str | None,
+        approvals: Mapping[str, bool] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         final: AgentEvent | None = None
         recorded: list[AgentRunEvent] = []
+        seen: list[AgentEvent] = []
         try:
             async for event in self._runner.stream(
-                spec=spec, prompt=prompt, backend=backend, session_id=session_id, run_id=run_id
+                spec=spec,
+                prompt=prompt,
+                backend=backend,
+                session_id=session_id,
+                run_id=run_id,
+                approvals=approvals,
             ):
                 if not isinstance(event, TextDelta):
+                    seen.append(event)
                     recorded.append(
                         AgentRunEvent(
                             run_id=run_id,
@@ -174,7 +208,8 @@ class AgentRunService:
         finally:
             # Runs on client disconnect too; shield so the cancelled stream still records the run.
             with anyio.CancelScope(shield=True):
-                await self._finish(session_id, run_id, final, recorded)
+                audit = _audit(session_id, run_id, seen)
+                await self._finish(session_id, run_id, final, recorded, audit)
 
     async def _finish(
         self,
@@ -182,6 +217,7 @@ class AgentRunService:
         run_id: str,
         final: AgentEvent | None,
         recorded: list[AgentRunEvent],
+        audit: list[AgentToolAudit],
     ) -> None:
         now = utcnow()
         values: dict[str, Any] = {"completed_at": now, "updated_at": now}
@@ -197,6 +233,7 @@ class AgentRunService:
                     "output_tokens": final.usage.output_tokens,
                     "cache_read_tokens": final.usage.cache_read_tokens,
                     "cache_write_tokens": final.usage.cache_write_tokens,
+                    "usage_partial": final.usage.partial,
                 }
             case RunFailed():
                 values |= {"status": "failed", "error_code": final.code}
@@ -213,6 +250,15 @@ class AgentRunService:
                     update(AgentSession).where(AgentSession.id == session_id).values(updated_at=now)
                 )
                 session.add_all(recorded)
+            # Even for a run that was reaped meanwhile: its tools still ran. In a savepoint: a
+            # row the database rejects must not undo finishing the run.
+            if audit:
+                await session.flush()  # the run's own rows fail here, outside the guard
+                try:
+                    async with session.begin_nested():
+                        session.add_all(audit)
+                except Exception:
+                    logger.exception("audit rows not written", extra={"run_id": run_id})
 
     async def list_sessions(
         self, query: PageQuery, *, agent: str | None = None
@@ -292,6 +338,28 @@ class AgentRunService:
             )
             return Page.build(list(rows), total or 0, query)
 
+    async def list_audit(
+        self, query: PageQuery, *, session_id: str | None = None, tool: str | None = None
+    ) -> Page[AgentToolAudit]:
+        """Newest first. Kept after the session is deleted."""
+        async with self._db.sessions() as session:
+            where = []
+            if session_id:
+                where.append(AgentToolAudit.session_id == session_id)
+            if tool:
+                where.append(AgentToolAudit.tool == tool)
+            total = await session.scalar(
+                select(func.count()).select_from(AgentToolAudit).where(*where)
+            )
+            rows = await session.scalars(
+                select(AgentToolAudit)
+                .where(*where)
+                .order_by(AgentToolAudit.ts.desc(), AgentToolAudit.id.desc())
+                .offset(query.offset)
+                .limit(query.limit)
+            )
+            return Page.build(list(rows), total or 0, query)
+
     async def list_events(self, run_id: str) -> list[AgentRunEvent]:
         await self.get_run(run_id)
         async with self._db.sessions() as session:
@@ -301,3 +369,31 @@ class AgentRunService:
                 .order_by(AgentRunEvent.seq)
             )
             return list(rows)
+
+
+def _audit(session_id: str, run_id: str, events: list[AgentEvent]) -> list[AgentToolAudit]:
+    """Audit rows for a run. Never in the way of finishing it: a failure here is logged."""
+    try:
+        return _audit_rows(session_id, run_id, audit_records(events))
+    except Exception:
+        logger.exception("audit rows not built", extra={"run_id": run_id})
+        return []
+
+
+def _audit_rows(session_id: str, run_id: str, records: list[AuditRecord]) -> list[AgentToolAudit]:
+    return [
+        AgentToolAudit(
+            session_id=session_id,
+            run_id=run_id,
+            **(
+                vars(record)
+                | {
+                    # The model picks names and ids: keep the columns' bounds and encoding.
+                    "tool": text_field(record.tool, 64),
+                    "call_id": text_field(record.call_id, 128),
+                    "agent": text_field(record.agent, 4096),
+                }
+            ),
+        )
+        for record in records
+    ]

@@ -14,6 +14,7 @@ from opentelemetry.trace import Span, Status, StatusCode
 
 from agent_core.events import (
     AgentEvent,
+    ApprovalRequested,
     ContextCompacted,
     ContextEdited,
     RunCompleted,
@@ -45,7 +46,7 @@ def log_fields(event: AgentEvent) -> dict[str, Any]:
         case RunStarted():
             base |= {"backend": event.backend, "model": event.model, "session_id": event.session_id}
         case TurnStarted():
-            base |= {"turn": event.turn, "model": event.model}
+            base |= {"turn": event.turn, "model": event.model, "attempt": event.attempt}
         case TurnCompleted():
             base |= {
                 "turn": event.turn,
@@ -53,7 +54,7 @@ def log_fields(event: AgentEvent) -> dict[str, Any]:
                 **event.usage.model_dump(),
             }
         case ToolCall():
-            base |= {"call_id": event.call_id, "tool": event.name}
+            base |= {"call_id": event.call_id, "tool": event.name, "permission": event.permission}
         case ToolResult():
             base |= {
                 "call_id": event.call_id,
@@ -96,7 +97,8 @@ class Observer:
         self.run_id = run_id
         self.agent = agent
         self.backend = backend
-        self.usage = Usage()
+        self.usage: Usage | None = None
+        """Summed over the run's model calls; None before the first."""
         self.turns = 0
         self.tool_calls = 0
         self.tool_errors = 0
@@ -115,9 +117,12 @@ class Observer:
 
     def _aggregate(self, event: AgentEvent) -> None:
         match event:
+            case TurnStarted(attempt=attempt) if attempt > 1:
+                # The abandoned attempt may have used tokens nobody reported.
+                self.usage = (self.usage or Usage()) + Usage(partial=True)
             case TurnCompleted():
                 self.turns += 1
-                self.usage = self.usage + event.usage
+                self.usage = event.usage if self.usage is None else self.usage + event.usage
             case ToolResult() | SubagentCompleted():
                 self.tool_calls += 1
                 self.tool_errors += int(event.is_error)
@@ -168,6 +173,14 @@ class Observer:
                         span.set_status(Status(StatusCode.ERROR))
                     span.end(end_time=_ns(event.ts))
             case TurnStarted():
+                abandoned = self._turn_spans.pop(event.agent, None)
+                if abandoned:  # the earlier attempt never completed
+                    if event.attempt == 1:
+                        logger.warning(
+                            "turn started before the last one ended", extra=log_fields(event)
+                        )
+                    abandoned.set_attribute("agent.turn.abandoned", True)
+                    abandoned.end(end_time=_ns(event.ts))
                 self._turn_spans[event.agent] = self._start(
                     f"chat {event.model}",
                     parent,
@@ -178,14 +191,16 @@ class Observer:
                 span = self._turn_spans.pop(event.agent, None)
                 if span:
                     usage = event.usage
+                    counts = {
+                        "gen_ai.usage.input_tokens": usage.input_tokens,
+                        "gen_ai.usage.output_tokens": usage.output_tokens,
+                        "gen_ai.usage.cache_read.input_tokens": usage.cache_read_tokens,
+                        "gen_ai.usage.cache_creation.input_tokens": usage.cache_write_tokens,
+                    }
                     span.set_attributes(
-                        {
-                            "gen_ai.usage.input_tokens": usage.input_tokens,
-                            "gen_ai.usage.output_tokens": usage.output_tokens,
-                            "gen_ai.usage.cache_read.input_tokens": usage.cache_read_tokens,
-                            "gen_ai.usage.cache_creation.input_tokens": usage.cache_write_tokens,
-                            "gen_ai.response.finish_reasons": [event.stop_reason or ""],
-                        }
+                        # A count not reported is left off, not recorded as 0.
+                        {k: v for k, v in counts.items() if v is not None}
+                        | {"gen_ai.response.finish_reasons": [event.stop_reason or ""]}
                     )
                     span.end(end_time=_ns(event.ts))
             case ToolCall():
@@ -197,8 +212,15 @@ class Observer:
                         "gen_ai.operation.name": "execute_tool",
                         "gen_ai.tool.name": event.name,
                         "gen_ai.tool.call.id": event.call_id,
+                        "agent.tool.permission": event.permission,
                     },
                 )
+            case ApprovalRequested():
+                # The call waits for a person and may be answered in another run: close it here.
+                span = self._tool_spans.pop(event.call_id, None)
+                if span:
+                    span.set_attribute("agent.tool.waiting_for_approval", True)
+                    span.end(end_time=_ns(event.ts))
             case ToolResult():
                 span = self._tool_spans.pop(event.call_id, None)
                 if span:

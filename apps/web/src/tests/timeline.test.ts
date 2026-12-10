@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
+import { formatTokens } from '../lib/format';
 import {
+  addUsage,
   applyLiveEvent,
   buildRunInspection,
   createLiveRunState,
   extractFailureMessage,
   normalizeStoredEvents,
+  waitingApprovals,
 } from '../lib/timeline';
 import type { AgentEvent, RunEventOut, RunOut } from '../lib/types';
 
@@ -121,6 +124,8 @@ describe('timeline state and inspection', () => {
     expect(inspection.tools).toHaveLength(1);
     expect(inspection.tools[0]?.status).toBe('error');
     expect(inspection.tools[0]?.durationMs).toBe(35);
+    // 판정 필드가 없는 이전 기록은 allow 로 읽는다
+    expect(inspection.tools[0]?.permission).toBe('allow');
     expect(inspection.contextNotices).toHaveLength(1);
     expect(inspection.contextNotices[0]?.kind).toBe('compacted');
   });
@@ -187,5 +192,108 @@ describe('timeline state and inspection', () => {
     });
     expect(cancelled.status).toBe('cancelled');
     expect(cancelled.turnsCount).toBe(1);
+  });
+
+  it('keeps the permission verdict of a call that did not run', () => {
+    const inspection = buildRunInspection(
+      'run3',
+      normalizeStoredEvents('run3', [
+        {
+          seq: 1,
+          type: 'tool.call',
+          agent: 'main',
+          ts: 1,
+          payload: { call_id: 't1', name: 'send_email', input: {}, permission: 'ask' },
+        },
+      ]),
+    );
+    expect(inspection.tools[0]?.permission).toBe('ask');
+  });
+
+  it('lists the calls a run stopped at only when it stopped for approval', () => {
+    const asked: AgentEvent = {
+      type: 'approval.requested',
+      run_id: 'r',
+      seq: 2,
+      ts: 1,
+      agent: 'main',
+      call_id: 'c1',
+      name: 'send_note',
+      input: { text: 'hi' },
+      permission: 'ask',
+      reason: 'external needs approval',
+    };
+    const end = (stop_reason: 'approval_required' | 'end_turn'): AgentEvent => ({
+      type: 'run.completed',
+      run_id: 'r',
+      seq: 3,
+      ts: 2,
+      agent: 'main',
+      session_id: 's',
+      stop_reason,
+      output: '',
+      turns: 1,
+      usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+      duration_ms: 1,
+    });
+    expect(waitingApprovals([asked, end('approval_required')]).map((e) => e.call_id)).toEqual(['c1']);
+    expect(waitingApprovals([asked, end('end_turn')])).toEqual([]);
+    expect(waitingApprovals([asked])).toEqual([]);
+  });
+});
+
+describe('usage', () => {
+  const known = { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 };
+  const unknown = {
+    input_tokens: null,
+    output_tokens: null,
+    cache_read_tokens: null,
+    cache_write_tokens: null,
+  };
+
+  it('keeps unknown counts unknown and marks a mixed total as a lower bound', () => {
+    expect(addUsage(known, known)).toMatchObject({ input_tokens: 20, partial: false });
+    expect(addUsage(unknown, unknown)).toMatchObject({ input_tokens: null, partial: false });
+    expect(addUsage(known, unknown)).toMatchObject({ input_tokens: 10, partial: true });
+    expect(addUsage(addUsage(known, unknown), known).partial).toBe(true);
+    const cacheOnly = { ...known, cache_read_tokens: null };
+    expect(addUsage(known, cacheOnly)).toMatchObject({ input_tokens: 20, partial: false });
+  });
+
+  it('shows an unknown count as a dash and a lower bound with ≥', () => {
+    expect(formatTokens(null)).toBe('—');
+    expect(formatTokens(0)).toBe('0');
+    expect(formatTokens(1500, true)).toBe('≥1.5k');
+  });
+});
+
+describe('retried turns', () => {
+  it('drops the abandoned attempt and keeps one turn entry', () => {
+    const base = { run_id: 'run4', agent: 'main' };
+    const events: AgentEvent[] = [
+      { ...base, seq: 1, ts: 1, type: 'turn.started', turn: 1, model: 'm' },
+      { ...base, seq: 2, ts: 2, type: 'text.delta', text: 'half an ans' },
+      { ...base, seq: 3, ts: 3, type: 'turn.started', turn: 1, model: 'm', attempt: 2 },
+      { ...base, seq: 4, ts: 4, type: 'text.delta', text: 'the answer' },
+      {
+        ...base,
+        seq: 5,
+        ts: 5,
+        type: 'turn.completed',
+        turn: 1,
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 },
+      },
+    ];
+    let live = createLiveRunState('q');
+    for (const event of events) {
+      live = applyLiveEvent(live, event);
+    }
+    expect(live.displayOutput).toBe('the answer');
+
+    const inspection = buildRunInspection('run4', live.events);
+    expect(inspection.turns).toHaveLength(1);
+    expect(inspection.turns[0]).toMatchObject({ turn: 1, attempt: 2, status: 'completed' });
+    expect(inspection.usage).toMatchObject({ input_tokens: 10, partial: true });
   });
 });

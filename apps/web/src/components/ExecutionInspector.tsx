@@ -16,6 +16,7 @@ import { useState } from 'react';
 
 import { backendLabel, formatDuration, formatTokens, statusLabel } from '../lib/format';
 import type { RunInspection, SubagentActivity, ToolActivity } from '../lib/timeline';
+import type { ToolPermission } from '../lib/types';
 
 interface ExecutionInspectorProps {
   open: boolean;
@@ -23,6 +24,13 @@ interface ExecutionInspectorProps {
   inspection: RunInspection | null;
   onClose: () => void;
 }
+
+// 권한 판정으로 실행되지 않은 호출 — 시간 대신 이유를 보인다
+const PERMISSION_LABELS: Record<Exclude<ToolPermission, 'allow' | 'approved'>, string> = {
+  ask: '승인 필요 · 실행 안 됨',
+  human_only: '사람 승인 필요 · 실행 안 됨',
+  deny: '거부됨',
+};
 
 function ToolCard({ tool }: { tool: ToolActivity }) {
   const [expanded, setExpanded] = useState(false);
@@ -50,7 +58,11 @@ function ToolCard({ tool }: { tool: ToolActivity }) {
         />
         <span className="truncate font-mono font-medium text-zinc-200">{tool.name}</span>
         <span className="ml-auto shrink-0 font-mono text-[10px] text-zinc-500">
-          {tool.status === 'running' ? '실행 중' : formatDuration(tool.durationMs)}
+          {tool.permission !== 'allow' && tool.permission !== 'approved'
+            ? PERMISSION_LABELS[tool.permission]
+            : tool.status === 'running'
+              ? '실행 중'
+              : formatDuration(tool.durationMs)}
         </span>
       </button>
 
@@ -221,15 +233,15 @@ export function ExecutionInspector({
               <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-2">
                 <div className="text-[10px] text-zinc-500">Input / Output</div>
                 <div className="mt-0.5 font-mono text-xs text-zinc-100">
-                  {formatTokens(inspection.usage.input_tokens)} /{' '}
-                  {formatTokens(inspection.usage.output_tokens)}
+                  {formatTokens(inspection.usage.input_tokens, inspection.usage.partial)} /{' '}
+                  {formatTokens(inspection.usage.output_tokens, inspection.usage.partial)}
                 </div>
               </div>
               <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-2">
                 <div className="text-[10px] text-zinc-500">Cache Read / Write</div>
                 <div className="mt-0.5 font-mono text-xs text-zinc-100">
-                  {formatTokens(inspection.usage.cache_read_tokens)} /{' '}
-                  {formatTokens(inspection.usage.cache_write_tokens)}
+                  {formatTokens(inspection.usage.cache_read_tokens, inspection.usage.partial)} /{' '}
+                  {formatTokens(inspection.usage.cache_write_tokens, inspection.usage.partial)}
                 </div>
               </div>
               <div className="rounded-lg border border-zinc-800/80 bg-zinc-900/50 p-2">
@@ -358,6 +370,14 @@ export function ExecutionInspector({
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate font-mono text-[11px] text-zinc-200">
                             {turn.agent} · #{turn.turn}
+                            {turn.attempt > 1 ? (
+                              <span
+                                className="ml-1.5 text-amber-300/80"
+                                title="앞선 시도가 끝나지 못해 다시 요청했습니다. 그 시도의 텍스트는 버렸습니다."
+                              >
+                                재시도 {turn.attempt - 1}
+                              </span>
+                            ) : null}
                           </span>
                           <span className="shrink-0 font-mono text-[10px] text-zinc-400">
                             {turn.stopReason ?? (turn.status === 'running' ? 'running' : '—')}
@@ -367,7 +387,7 @@ export function ExecutionInspector({
                           <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[10px] text-zinc-500">
                             <span>in {formatTokens(turn.usage.input_tokens)}</span>
                             <span>out {formatTokens(turn.usage.output_tokens)}</span>
-                            {turn.usage.context_tokens !== undefined ? (
+                            {turn.usage.context_tokens != null ? (
                               <span>ctx {formatTokens(turn.usage.context_tokens)}</span>
                             ) : null}
                           </div>

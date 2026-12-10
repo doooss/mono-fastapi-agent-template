@@ -1,6 +1,6 @@
 """Agents this app serves. Replace the examples with your own specs.
 
-The template ships no tools — add `@tool` functions to `AgentSpec(tools=...)`.
+The template ships no tools — add `@tool(risk=...)` functions to `AgentSpec(tools=...)`.
 """
 
 from agent_core import AgentSpec, LoopPolicy

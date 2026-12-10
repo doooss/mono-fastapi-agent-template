@@ -1,6 +1,13 @@
 import type { RunStatus } from './types';
 
-export function formatTokens(count: number): string {
+/** `—` for a count that was never reported: unknown is not 0. */
+export function formatTokens(count: number | null | undefined, atLeast = false): string {
+  if (count === null || count === undefined) {
+    return '—';
+  }
+  if (atLeast) {
+    return `≥${formatTokens(count)}`;
+  }
   if (count >= 1_000_000) {
     return `${(count / 1_000_000).toFixed(2)}M`;
   }

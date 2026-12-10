@@ -11,14 +11,18 @@ from agent_core import (
     ContextPolicy,
     InMemorySessionStore,
     LoopPolicy,
+    Risk,
     RunCompleted,
     RunContext,
     RunFailed,
     Runner,
     SessionState,
     SubagentCompleted,
+    TextDelta,
     ToolInput,
     ToolResult,
+    TurnCompleted,
+    TurnStarted,
     Usage,
     tool,
 )
@@ -30,20 +34,20 @@ class EchoInput(ToolInput):
     text: str
 
 
-@tool()
+@tool(risk=Risk.READ)
 async def echo(args: EchoInput) -> str:
     """Echo text back."""
     return args.text
 
 
-@tool(timeout_s=0.01)
+@tool(risk=Risk.READ, timeout_s=0.01)
 async def slow(args: EchoInput) -> str:
     """Never finishes in time."""
     await asyncio.sleep(1)
     return args.text
 
 
-@tool()
+@tool(risk=Risk.READ)
 async def broken(args: EchoInput) -> str:
     """Always raises."""
     raise RuntimeError("db down")
@@ -169,7 +173,7 @@ async def test_backend_failure_ends_with_run_failed(error: Exception, code: str)
 async def test_run_timeout_fails_the_run_and_keeps_the_previous_state() -> None:
     class Hanging(ScriptedBackend):
         async def run(
-            self, ctx: RunContext, prompt: str, state: SessionState | None
+            self, ctx: RunContext, prompt: str | None, state: SessionState | None
         ) -> BackendResult:
             await asyncio.sleep(10)
             raise AssertionError("unreachable")
@@ -188,7 +192,7 @@ class CountInput(ToolInput):
     n: int
 
 
-@tool()
+@tool(risk=Risk.READ)
 async def count(args: CountInput) -> str:
     """Count."""
     return str(args.n)
@@ -248,7 +252,7 @@ async def test_closing_the_stream_under_anyio_lets_backend_cleanup_finish() -> N
 
     class Hanging(ScriptedBackend):
         async def run(
-            self, ctx: RunContext, prompt: str, state: SessionState | None
+            self, ctx: RunContext, prompt: str | None, state: SessionState | None
         ) -> BackendResult:
             entered.set()
             try:
@@ -272,3 +276,73 @@ async def test_closing_the_stream_under_anyio_lets_backend_cleanup_finish() -> N
         group.cancel_scope.cancel()
 
     assert cleaned == [0, 1, 2]
+
+
+async def test_the_memory_store_keeps_a_copy_like_a_database() -> None:
+    # A backend checkpoints its history and keeps appending to it; a later failure must not
+    # leak those unsaved turns into the stored session.
+    store = InMemorySessionStore()
+    history: SessionState = {"messages": [{"role": "user"}]}
+    await store.save_state("s", history)
+    history["messages"].append({"role": "assistant"})
+    assert await store.load_state("s") == {"messages": [{"role": "user"}]}
+
+
+def test_usage_sums_known_counts_and_marks_a_partial_total() -> None:
+    known = Usage(input_tokens=10, output_tokens=5, cache_read_tokens=0, cache_write_tokens=0)
+    unknown = Usage()
+    assert (known + known).partial is False
+    total = known + unknown
+    assert (total.input_tokens, total.partial) == (10, True)
+    assert (unknown + unknown).input_tokens is None
+    assert (unknown + unknown).partial is False
+    assert (total + known).partial  # once a lower bound, always a lower bound
+    # Cache counts sent on some calls only do not make input / output look incomplete.
+    cached = Usage(input_tokens=1, output_tokens=1, cache_read_tokens=4)
+    assert (known + cached).partial is False
+    assert (known + cached).cache_read_tokens == 4
+    assert Usage(input_tokens=7).context_tokens == 7
+    assert Usage().context_tokens is None
+
+
+async def test_a_run_total_is_partial_when_a_turn_reported_no_usage() -> None:
+    spec = AgentSpec(
+        name="main_agent", description="d", model="m", instructions=("x",), tools=(echo,)
+    )
+    backend = ScriptedBackend(
+        {
+            "main_agent": [
+                ScriptedTurn(tool_calls=[("echo", {"text": "a"})], usage=Usage()),
+                ScriptedTurn(text="done"),
+            ]
+        }
+    )
+    runner = Runner({"scripted": backend}, InMemorySessionStore())
+    events = [
+        e async for e in runner.stream(spec=spec, backend="scripted", session_id="s", prompt="go")
+    ]
+    final = events[-1]
+    assert isinstance(final, RunCompleted)
+    assert (final.usage.input_tokens, final.usage.partial) == (10, True)
+
+
+async def test_a_retried_turn_keeps_only_the_last_attempt() -> None:
+    class Retrying(ScriptedBackend):
+        async def run(
+            self, ctx: RunContext, prompt: str | None, state: SessionState | None
+        ) -> BackendResult:
+            await ctx.emit(TurnStarted(turn=1, model="m"))
+            await ctx.emit(TextDelta(text="half an ans"))
+            # The request failed mid-stream and was retried.
+            await ctx.emit(TurnStarted(turn=1, model="m", attempt=2))
+            await ctx.emit(TextDelta(text="the answer"))
+            usage = Usage(input_tokens=10, output_tokens=5)
+            await ctx.emit(TurnCompleted(turn=1, stop_reason="end_turn", usage=usage))
+            return BackendResult("end_turn", None)
+
+    events = await collect(Runner({"scripted": Retrying({})}, InMemorySessionStore()), spec())
+    final = events[-1]
+    assert isinstance(final, RunCompleted)
+    assert (final.output, final.turns) == ("the answer", 1)
+    # The abandoned attempt may have used tokens nobody reported.
+    assert (final.usage.input_tokens, final.usage.partial) == (10, True)

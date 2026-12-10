@@ -72,4 +72,18 @@ describe('api client', () => {
     expect(agents).toHaveLength(1);
     expect(agents[0]?.default_backend).toBe('messages');
   });
+
+  it('sends approval answers without an input when resuming', async () => {
+    const bodies: unknown[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response('', { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    });
+    await streamAgentRun(
+      'assistant',
+      { session_id: 's1', approvals: { c1: 'approve' } },
+      { onEvent: () => {} },
+    );
+    expect(bodies).toEqual([{ session_id: 's1', approvals: { c1: 'approve' } }]);
+  });
 });

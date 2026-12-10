@@ -23,7 +23,14 @@ from agent_core.events import (
     TurnStarted,
     Usage,
 )
-from agent_core.runtime import BackendResult, RunContext, SessionState, ToolOutcome, gather_all
+from agent_core.runtime import (
+    BackendResult,
+    PendingCall,
+    RunContext,
+    SessionState,
+    ToolOutcome,
+    gather_all,
+)
 from agent_core.spec import ContextPolicy
 
 COMPACT_BETA = "compact-2026-01-12"
@@ -37,8 +44,8 @@ def usage_of(usage: BetaUsage) -> Usage:
     return Usage(
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
-        cache_read_tokens=usage.cache_read_input_tokens or 0,
-        cache_write_tokens=usage.cache_creation_input_tokens or 0,
+        cache_read_tokens=usage.cache_read_input_tokens,
+        cache_write_tokens=usage.cache_creation_input_tokens,
     )
 
 
@@ -90,6 +97,22 @@ def append_user(history: list[Message], content: list[dict[str, Any]]) -> None:
         history.append({"role": "user", "content": content})
 
 
+def tool_result(call_id: str, outcome: ToolOutcome) -> dict[str, Any]:
+    return {
+        "type": "tool_result",
+        "tool_use_id": call_id,
+        "content": outcome.content,
+        "is_error": outcome.is_error,
+    }
+
+
+def answer_resumed(history: list[Message], answered: list[tuple[PendingCall, ToolOutcome]]) -> None:
+    """Results for the calls the previous run stopped at. The last assistant message's other
+    calls were answered then (or are in the same user message), so each tool_use gets one."""
+    if answered:
+        append_user(history, [tool_result(call.call_id, outcome) for call, outcome in answered])
+
+
 def with_cache_breakpoint(history: list[Message]) -> list[Message]:
     """Copy with a cache breakpoint on the last block, so each turn reuses the previous prefix."""
     if not history:
@@ -102,19 +125,28 @@ def with_cache_breakpoint(history: list[Message]) -> list[Message]:
 
 class MessagesBackend:
     name = "messages"
+    supports_approval = True
 
     def __init__(self, client: AsyncAnthropic) -> None:
         self._client = client
 
-    async def run(self, ctx: RunContext, prompt: str, state: SessionState | None) -> BackendResult:
+    async def run(
+        self, ctx: RunContext, prompt: str | None, state: SessionState | None
+    ) -> BackendResult:
         spec = ctx.spec
         # Deep copy: merging into the last stored message must not touch the saved state.
         history: list[Message] = copy.deepcopy((state or {}).get("messages", []))
-        append_user(history, [{"type": "text", "text": prompt}])
+        # The previous run stopped at calls waiting for approval: their results come first.
+        if ctx.resume_calls:
+            answer_resumed(history, await ctx.resume_pending())
+            # A copy: the history keeps changing, the checkpoint must not.
+            await ctx.checkpoint({"messages": copy.deepcopy(history)})
+        if prompt is not None:
+            append_user(history, [{"type": "text", "text": prompt}])
         betas, context_param = context_management(spec.context)
         tools = [
             {"name": t.name, "description": t.description, "input_schema": t.input_schema()}
-            for t in ctx.tools.values()
+            for t in ctx.offered_tools
         ]
         params: dict[str, Any] = {
             "model": spec.model,
@@ -169,18 +201,16 @@ class MessagesBackend:
             if not calls:
                 return done("end_turn")
             outcomes = await gather_all(*(self._call(ctx, c) for c in calls))
-            append_user(
-                history,
-                [
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": call.id,
-                        "content": outcome.content,
-                        "is_error": outcome.is_error,
-                    }
-                    for call, outcome in zip(calls, outcomes, strict=True)
-                ],
-            )
+            answered = [
+                tool_result(call.id, outcome)
+                for call, outcome in zip(calls, outcomes, strict=True)
+                if not outcome.pending
+            ]
+            if answered:
+                append_user(history, answered)
+            if len(answered) < len(calls):
+                # Stop with the waiting calls unanswered; the next run adds their results.
+                return done("approval_required")
         return done("max_turns")
 
     @staticmethod

@@ -84,6 +84,7 @@ function RunCard({
   turns,
   inputTokens,
   outputTokens,
+  usagePartial,
   durationMs,
   errorCode,
   errorMessage,
@@ -97,8 +98,9 @@ function RunCard({
   output: string;
   status: RunStatus;
   turns: number;
-  inputTokens: number;
-  outputTokens: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  usagePartial: boolean;
   durationMs: number | null;
   errorCode: string | null;
   errorMessage: string | null;
@@ -109,11 +111,16 @@ function RunCard({
 }) {
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-2xl rounded-tr-sm border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap text-zinc-100">
-          {prompt}
+      {prompt ? (
+        <div className="flex justify-end">
+          <div className="max-w-[85%] rounded-2xl rounded-tr-sm border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap text-zinc-100">
+            {prompt}
+          </div>
         </div>
-      </div>
+      ) : (
+        // 새 메시지 없이 승인 응답으로 이어 간 run
+        <div className="text-right text-[11px] text-zinc-500">도구 호출 승인에 답하고 이어서 실행</div>
+      )}
 
       <div className="flex items-start gap-3">
         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-blue-400">
@@ -168,9 +175,16 @@ function RunCard({
                 {turns}턴
               </span>
             ) : null}
-            {inputTokens > 0 || outputTokens > 0 ? (
-              <span className="inline-flex items-center gap-1 font-mono">
-                {formatTokens(inputTokens)} in / {formatTokens(outputTokens)} out
+            {(inputTokens ?? 0) > 0 ||
+            (outputTokens ?? 0) > 0 ||
+            usagePartial ||
+            (turns > 0 && inputTokens === null) ? (
+              <span
+                className="inline-flex items-center gap-1 font-mono"
+                title={usagePartial ? '일부 모델 호출이 사용량을 보고하지 않아 최솟값입니다' : undefined}
+              >
+                {formatTokens(inputTokens, usagePartial)} in /{' '}
+                {formatTokens(outputTokens, usagePartial)} out
               </span>
             ) : null}
             {durationMs !== null ? (
@@ -181,7 +195,7 @@ function RunCard({
             ) : null}
             {stopReason && stopReason !== 'end_turn' ? (
               <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
-                {stopReason}
+                {stopReason === 'approval_required' ? '승인 대기' : stopReason}
               </span>
             ) : null}
 
@@ -310,6 +324,7 @@ export function ChatTimeline({
             turns={run.turns}
             inputTokens={run.input_tokens}
             outputTokens={run.output_tokens}
+            usagePartial={run.usage_partial ?? false}
             durationMs={run.duration_ms}
             errorCode={run.error_code}
             errorMessage={errorMessagesByRunId[run.id] ?? null}
@@ -329,6 +344,7 @@ export function ChatTimeline({
             turns={liveInspection.turnsCount}
             inputTokens={liveInspection.usage.input_tokens}
             outputTokens={liveInspection.usage.output_tokens}
+            usagePartial={liveInspection.usage.partial ?? false}
             durationMs={liveInspection.durationMs}
             errorCode={liveRun.errorCode}
             errorMessage={liveRun.errorMessage}

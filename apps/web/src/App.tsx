@@ -1,6 +1,7 @@
 import { AlertCircle, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { ApprovalPanel } from './components/ApprovalPanel';
 import { ChatTimeline } from './components/ChatTimeline';
 import { Composer } from './components/Composer';
 import { ExecutionInspector } from './components/ExecutionInspector';
@@ -24,9 +25,17 @@ import {
   createLiveRunState,
   extractFailureMessage,
   normalizeStoredEvents,
+  waitingApprovals,
   type LiveRunState,
 } from './lib/timeline';
-import type { AgentEvent, AgentOut, HealthOut, RunOut, SessionOut } from './lib/types';
+import type {
+  AgentEvent,
+  AgentOut,
+  ApprovalAnswer,
+  HealthOut,
+  RunOut,
+  SessionOut,
+} from './lib/types';
 
 const RECONCILE_POLL_DELAYS_MS = [200, 400, 800, 1200, 2000, 2000, 3000];
 
@@ -317,9 +326,11 @@ export function App() {
     abortRef.current?.abort();
   }, []);
 
-  const handleSend = useCallback(
-    async (prompt: string) => {
+  // 새 메시지(input) 또는 멈춘 도구 호출에 대한 답(approvals)으로 run 을 시작한다
+  const runTurn = useCallback(
+    async (request: { input?: string; approvals?: Record<string, ApprovalAnswer> }) => {
       if (!effectiveAgentName || isStreaming || reconciling) return;
+      const prompt = request.input ?? '';
       setBannerError(null);
 
       const controller = new AbortController();
@@ -342,7 +353,8 @@ export function App() {
         await streamAgentRun(
           effectiveAgentName,
           {
-            input: prompt,
+            input: request.input,
+            approvals: request.approvals,
             session_id: currentSessionId,
             backend: currentSessionId ? undefined : effectiveBackend,
           },
@@ -514,6 +526,32 @@ export function App() {
     ],
   );
 
+  const handleSend = useCallback((prompt: string) => runTurn({ input: prompt }), [runTurn]);
+
+  // 마지막 run 이 승인을 기다리며 멈췄으면 그 run 의 이벤트에서 대기 중인 호출을 꺼낸다
+  const latestRun = runs.at(-1) ?? null;
+  const awaitingRunId =
+    !liveRun && latestRun?.stop_reason === 'approval_required' ? latestRun.id : null;
+  const awaitingEvents = awaitingRunId ? eventsByRunId[awaitingRunId] : undefined;
+  useEffect(() => {
+    if (!awaitingRunId || awaitingEvents) return;
+    let cancelled = false;
+    listRunEvents(awaitingRunId)
+      .then((rows) => {
+        if (cancelled) return;
+        const events = normalizeStoredEvents(awaitingRunId, rows);
+        setEventsByRunId((prev) => ({ ...prev, [awaitingRunId]: events }));
+      })
+      .catch((err: unknown) => reportError(err, '승인 대기 정보를 불러오지 못했습니다.'));
+    return () => {
+      cancelled = true;
+    };
+  }, [awaitingEvents, awaitingRunId, reportError]);
+  const pendingApprovals = useMemo(
+    () => (awaitingEvents ? waitingApprovals(awaitingEvents) : []),
+    [awaitingEvents],
+  );
+
   const selectedAgent = useMemo(
     () => agents.find((a) => a.name === effectiveAgentName) ?? agents[0] ?? null,
     [agents, effectiveAgentName],
@@ -624,6 +662,15 @@ export function App() {
               onSelectRun={handleSelectRunForInspect}
               onPickPrompt={(prompt) => void handleSend(prompt)}
             />
+
+            {pendingApprovals.length > 0 ? (
+              <ApprovalPanel
+                key={awaitingRunId}
+                approvals={pendingApprovals}
+                disabled={isStreaming || reconciling}
+                onSubmit={(approvals) => void runTurn({ approvals })}
+              />
+            ) : null}
 
             <Composer
               disabled={!effectiveAgentName || reconciling}

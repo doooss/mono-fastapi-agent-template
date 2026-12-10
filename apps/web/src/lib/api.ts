@@ -155,7 +155,9 @@ export async function streamAgentRun(
     onEvent: (event: AgentEvent) => void;
   },
 ): Promise<StreamRunHeaders> {
-  const payload: Record<string, unknown> = { input: body.input };
+  const payload: Record<string, unknown> = {};
+  if (body.input !== undefined) payload.input = body.input;
+  if (body.approvals) payload.approvals = body.approvals;
   if (body.session_id) payload.session_id = body.session_id;
   if (body.backend) payload.backend = body.backend;
 

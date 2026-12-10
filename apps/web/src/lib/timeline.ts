@@ -1,4 +1,6 @@
 import type {
+  ApprovalRequestedEvent,
+  ToolPermission,
   AgentEvent,
   RunEventOut,
   RunOut,
@@ -15,6 +17,7 @@ export interface ToolActivity {
   isError: boolean;
   durationMs: number | null;
   status: 'running' | 'done' | 'error';
+  permission: ToolPermission;
   seq: number;
 }
 
@@ -38,6 +41,8 @@ interface TurnActivity {
   stopReason: string | null;
   usage: Usage | null;
   status: 'running' | 'completed';
+  /** > 1 when earlier attempts at this turn were retried. */
+  attempt: number;
   seq: number;
 }
 
@@ -77,6 +82,34 @@ export interface LiveRunState {
   errorMessage: string | null;
   events: AgentEvent[];
   createdAt: string;
+}
+
+const USAGE_COUNTS = [
+  'input_tokens',
+  'output_tokens',
+  'cache_read_tokens',
+  'cache_write_tokens',
+] as const;
+
+const ZERO_USAGE: Usage = {
+  input_tokens: 0,
+  output_tokens: 0,
+  cache_read_tokens: 0,
+  cache_write_tokens: 0,
+};
+
+/** Same rule as agent_core `Usage.__add__`: unknown + unknown stays unknown, and a total that
+ * mixes known and unknown input / output counts is partial (a lower bound). */
+export function addUsage(a: Usage, b: Usage): Usage {
+  const sum: Usage = { ...ZERO_USAGE, partial: Boolean(a.partial || b.partial) };
+  for (const key of USAGE_COUNTS) {
+    const x = a[key];
+    const y = b[key];
+    sum[key] = x == null && y == null ? null : (x ?? 0) + (y ?? 0);
+    const counted = key === 'input_tokens' || key === 'output_tokens';
+    if (counted && (x == null) !== (y == null)) sum.partial = true;
+  }
+  return sum;
 }
 
 export function createLiveRunState(prompt: string, runId = 'pending', sessionId: string | null = null): LiveRunState {
@@ -180,12 +213,15 @@ export function buildRunInspection(
   let errorMessage: string | null = fallback?.errorMessage ?? null;
   let turnsCount = runMeta?.turns ?? 0;
   let durationMs: number | null = runMeta?.duration_ms ?? null;
-  let usage: Usage = {
-    input_tokens: runMeta?.input_tokens ?? 0,
-    output_tokens: runMeta?.output_tokens ?? 0,
-    cache_read_tokens: runMeta?.cache_read_tokens ?? 0,
-    cache_write_tokens: runMeta?.cache_write_tokens ?? 0,
-  };
+  let usage: Usage = runMeta
+    ? {
+        input_tokens: runMeta.input_tokens,
+        output_tokens: runMeta.output_tokens,
+        cache_read_tokens: runMeta.cache_read_tokens,
+        cache_write_tokens: runMeta.cache_write_tokens,
+        partial: runMeta.usage_partial ?? false,
+      }
+    : ZERO_USAGE;
 
   const turns: TurnActivity[] = [];
   const turnByKey = new Map<string, TurnActivity>();
@@ -196,12 +232,8 @@ export function buildRunInspection(
   const contextNotices: ContextNotice[] = [];
 
   let computedTurns = 0;
-  let computedUsage: Usage = {
-    input_tokens: 0,
-    output_tokens: 0,
-    cache_read_tokens: 0,
-    cache_write_tokens: 0,
-  };
+  let computedUsage: Usage | null = null;
+  let retriedTurn = false;
 
   for (const event of events) {
     switch (event.type) {
@@ -211,6 +243,15 @@ export function buildRunInspection(
         break;
       case 'turn.started': {
         const key = `${event.agent}:${event.turn}`;
+        const retried = (event.attempt ?? 1) > 1 ? turnByKey.get(key) : undefined;
+        if (retried) {
+          // A retry of the same turn: one entry, not an orphan that never completes.
+          retried.attempt = event.attempt ?? retried.attempt;
+          retried.status = 'running';
+          // The abandoned attempt may have used tokens nobody reported.
+          retriedTurn = true;
+          break;
+        }
         const item: TurnActivity = {
           agent: event.agent,
           turn: event.turn,
@@ -218,6 +259,7 @@ export function buildRunInspection(
           stopReason: null,
           usage: null,
           status: 'running',
+          attempt: event.attempt ?? 1,
           seq: event.seq,
         };
         turns.push(item);
@@ -239,18 +281,14 @@ export function buildRunInspection(
             stopReason: event.stop_reason,
             usage: event.usage,
             status: 'completed',
+            attempt: 1,
             seq: event.seq,
           };
           turns.push(item);
           turnByKey.set(key, item);
         }
         computedTurns += 1;
-        computedUsage = {
-          input_tokens: computedUsage.input_tokens + event.usage.input_tokens,
-          output_tokens: computedUsage.output_tokens + event.usage.output_tokens,
-          cache_read_tokens: computedUsage.cache_read_tokens + event.usage.cache_read_tokens,
-          cache_write_tokens: computedUsage.cache_write_tokens + event.usage.cache_write_tokens,
-        };
+        computedUsage = computedUsage ? addUsage(computedUsage, event.usage) : event.usage;
         break;
       }
       case 'tool.call': {
@@ -264,6 +302,7 @@ export function buildRunInspection(
           isError: false,
           durationMs: null,
           status: 'running',
+          permission: event.permission ?? 'allow',
           seq: event.seq,
         };
         tools.push(item);
@@ -288,6 +327,7 @@ export function buildRunInspection(
             isError: event.is_error,
             durationMs: event.duration_ms,
             status: event.is_error ? 'error' : 'done',
+            permission: 'allow',
             seq: event.seq,
           });
         }
@@ -360,7 +400,8 @@ export function buildRunInspection(
 
   if (turnsCount === 0 && computedTurns > 0) {
     turnsCount = computedTurns;
-    usage = computedUsage;
+    usage = computedUsage ?? ZERO_USAGE;
+    if (retriedTurn) usage = { ...usage, partial: true };
   }
 
   return {
@@ -380,4 +421,11 @@ export function buildRunInspection(
     contextNotices,
     events,
   };
+}
+
+/** 승인을 기다리며 멈춘 run 의 도구 호출 — 멈추지 않은 run 이면 빈 목록 */
+export function waitingApprovals(events: readonly AgentEvent[]): ApprovalRequestedEvent[] {
+  const end = events.find((e) => e.type === 'run.completed');
+  if (end?.type !== 'run.completed' || end.stop_reason !== 'approval_required') return [];
+  return events.filter((e): e is ApprovalRequestedEvent => e.type === 'approval.requested');
 }
