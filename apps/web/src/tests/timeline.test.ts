@@ -266,3 +266,34 @@ describe('usage', () => {
     expect(formatTokens(1500, true)).toBe('≥1.5k');
   });
 });
+
+describe('retried turns', () => {
+  it('drops the abandoned attempt and keeps one turn entry', () => {
+    const base = { run_id: 'run4', agent: 'main' };
+    const events: AgentEvent[] = [
+      { ...base, seq: 1, ts: 1, type: 'turn.started', turn: 1, model: 'm' },
+      { ...base, seq: 2, ts: 2, type: 'text.delta', text: 'half an ans' },
+      { ...base, seq: 3, ts: 3, type: 'turn.started', turn: 1, model: 'm', attempt: 2 },
+      { ...base, seq: 4, ts: 4, type: 'text.delta', text: 'the answer' },
+      {
+        ...base,
+        seq: 5,
+        ts: 5,
+        type: 'turn.completed',
+        turn: 1,
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 },
+      },
+    ];
+    let live = createLiveRunState('q');
+    for (const event of events) {
+      live = applyLiveEvent(live, event);
+    }
+    expect(live.displayOutput).toBe('the answer');
+
+    const inspection = buildRunInspection('run4', live.events);
+    expect(inspection.turns).toHaveLength(1);
+    expect(inspection.turns[0]).toMatchObject({ turn: 1, attempt: 2, status: 'completed' });
+    expect(inspection.usage).toMatchObject({ input_tokens: 10, partial: true });
+  });
+});

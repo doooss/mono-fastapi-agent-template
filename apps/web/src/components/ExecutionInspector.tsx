@@ -370,6 +370,14 @@ export function ExecutionInspector({
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate font-mono text-[11px] text-zinc-200">
                             {turn.agent} · #{turn.turn}
+                            {turn.attempt > 1 ? (
+                              <span
+                                className="ml-1.5 text-amber-300/80"
+                                title="앞선 시도가 끝나지 못해 다시 요청했습니다. 그 시도의 텍스트는 버렸습니다."
+                              >
+                                재시도 {turn.attempt - 1}
+                              </span>
+                            ) : null}
                           </span>
                           <span className="shrink-0 font-mono text-[10px] text-zinc-400">
                             {turn.stopReason ?? (turn.status === 'running' ? 'running' : '—')}

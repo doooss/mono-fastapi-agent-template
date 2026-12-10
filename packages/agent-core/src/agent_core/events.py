@@ -76,11 +76,16 @@ class RunStarted(_Event):
 
 
 class TurnStarted(_Event):
-    """One model request. Numbered per agent."""
+    """One model request. Numbered per agent.
+
+    `attempt` > 1: the previous attempt at this turn ended without completing (a retried
+    request). Its text is void: a consumer drops what it showed for the turn and starts over.
+    """
 
     type: Literal["turn.started"] = "turn.started"
     turn: int
     model: str
+    attempt: int = 1
 
 
 class TextDelta(_Event):

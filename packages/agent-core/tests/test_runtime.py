@@ -18,8 +18,11 @@ from agent_core import (
     Runner,
     SessionState,
     SubagentCompleted,
+    TextDelta,
     ToolInput,
     ToolResult,
+    TurnCompleted,
+    TurnStarted,
     Usage,
     tool,
 )
@@ -320,4 +323,26 @@ async def test_a_run_total_is_partial_when_a_turn_reported_no_usage() -> None:
     ]
     final = events[-1]
     assert isinstance(final, RunCompleted)
+    assert (final.usage.input_tokens, final.usage.partial) == (10, True)
+
+
+async def test_a_retried_turn_keeps_only_the_last_attempt() -> None:
+    class Retrying(ScriptedBackend):
+        async def run(
+            self, ctx: RunContext, prompt: str | None, state: SessionState | None
+        ) -> BackendResult:
+            await ctx.emit(TurnStarted(turn=1, model="m"))
+            await ctx.emit(TextDelta(text="half an ans"))
+            # The request failed mid-stream and was retried.
+            await ctx.emit(TurnStarted(turn=1, model="m", attempt=2))
+            await ctx.emit(TextDelta(text="the answer"))
+            usage = Usage(input_tokens=10, output_tokens=5)
+            await ctx.emit(TurnCompleted(turn=1, stop_reason="end_turn", usage=usage))
+            return BackendResult("end_turn", None)
+
+    events = await collect(Runner({"scripted": Retrying({})}, InMemorySessionStore()), spec())
+    final = events[-1]
+    assert isinstance(final, RunCompleted)
+    assert (final.output, final.turns) == ("the answer", 1)
+    # The abandoned attempt may have used tokens nobody reported.
     assert (final.usage.input_tokens, final.usage.partial) == (10, True)

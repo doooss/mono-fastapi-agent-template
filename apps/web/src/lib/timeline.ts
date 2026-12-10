@@ -41,6 +41,8 @@ interface TurnActivity {
   stopReason: string | null;
   usage: Usage | null;
   status: 'running' | 'completed';
+  /** > 1 when earlier attempts at this turn were retried. */
+  attempt: number;
   seq: number;
 }
 
@@ -231,6 +233,7 @@ export function buildRunInspection(
 
   let computedTurns = 0;
   let computedUsage: Usage | null = null;
+  let retriedTurn = false;
 
   for (const event of events) {
     switch (event.type) {
@@ -240,6 +243,15 @@ export function buildRunInspection(
         break;
       case 'turn.started': {
         const key = `${event.agent}:${event.turn}`;
+        const retried = (event.attempt ?? 1) > 1 ? turnByKey.get(key) : undefined;
+        if (retried) {
+          // A retry of the same turn: one entry, not an orphan that never completes.
+          retried.attempt = event.attempt ?? retried.attempt;
+          retried.status = 'running';
+          // The abandoned attempt may have used tokens nobody reported.
+          retriedTurn = true;
+          break;
+        }
         const item: TurnActivity = {
           agent: event.agent,
           turn: event.turn,
@@ -247,6 +259,7 @@ export function buildRunInspection(
           stopReason: null,
           usage: null,
           status: 'running',
+          attempt: event.attempt ?? 1,
           seq: event.seq,
         };
         turns.push(item);
@@ -268,6 +281,7 @@ export function buildRunInspection(
             stopReason: event.stop_reason,
             usage: event.usage,
             status: 'completed',
+            attempt: 1,
             seq: event.seq,
           };
           turns.push(item);
@@ -387,6 +401,7 @@ export function buildRunInspection(
   if (turnsCount === 0 && computedTurns > 0) {
     turnsCount = computedTurns;
     usage = computedUsage ?? ZERO_USAGE;
+    if (retriedTurn) usage = { ...usage, partial: true };
   }
 
   return {

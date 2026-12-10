@@ -114,6 +114,8 @@ export interface TurnStartedEvent extends BaseEvent {
   type: 'turn.started';
   turn: number;
   model: string;
+  /** > 1: the earlier attempt at this turn never completed; its text is void. */
+  attempt?: number;
 }
 
 export interface TextDeltaEvent extends BaseEvent {

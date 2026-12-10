@@ -115,7 +115,10 @@ class ManagedTranslator:
     def __init__(self, model: str) -> None:
         self.model = model
         self.turn = 0
+        self.attempt = 0
         self.started = False
+        # A model request started and has not ended well: the next start retries it.
+        self.unfinished = False
         self._pending_end: TurnCompleted | None = None
 
     def flush(self, stop_reason: str | None) -> list[AgentEvent]:
@@ -132,12 +135,21 @@ class ManagedTranslator:
             case "span.model_request_start":
                 self.started = True
                 out = self.flush(None)
-                self.turn += 1
-                return [*out, TurnStarted(turn=self.turn, model=self.model)]
+                # After a request that failed or never ended, the server is retrying it.
+                if self.unfinished:
+                    self.attempt += 1
+                else:
+                    self.turn, self.attempt = self.turn + 1, 1
+                self.unfinished = True
+                return [*out, TurnStarted(turn=self.turn, model=self.model, attempt=self.attempt)]
             case "agent.message":
                 text = "".join(b.text for b in event.content if b.type == "text")
                 return [TextDelta(text=text)] if text else []
+            case "span.model_request_end" if getattr(event, "is_error", False):
+                # Failed: session.error says whether it is retried; its turn is not done.
+                return []
             case "span.model_request_end":
+                self.unfinished = False
                 u = event.model_usage
                 self._pending_end = TurnCompleted(
                     turn=self.turn,
@@ -205,6 +217,7 @@ class ManagedBackend:
                 async for event in stream:
                     if (
                         event.type == "span.model_request_start"
+                        and not translator.unfinished  # a retry is the same turn
                         and translator.turn >= ctx.spec.loop.max_turns
                     ):
                         await self._interrupt(session_id)

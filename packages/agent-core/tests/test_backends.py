@@ -234,3 +234,29 @@ def test_managed_answers_waiting_calls_before_the_new_message() -> None:
     assert [e["type"] for e in events] == ["user.custom_tool_result", "user.message"]
     assert events[0]["custom_tool_use_id"] == "c1"
     assert [e["type"] for e in opening_events([], "hi")] == ["user.message"]
+
+
+def test_managed_retried_request_restarts_the_same_turn() -> None:
+    t = ManagedTranslator("m")
+    usage = SimpleNamespace(
+        input_tokens=5, output_tokens=2, cache_read_input_tokens=0, cache_creation_input_tokens=0
+    )
+    ok = SimpleNamespace(type="span.model_request_end", model_usage=usage, is_error=False)
+    stream = [
+        SimpleNamespace(type="session.status_running"),
+        SimpleNamespace(type="span.model_request_start"),
+        # Failed, then retried by the server (session.error with retry_status "retrying").
+        SimpleNamespace(type="span.model_request_end", model_usage=usage, is_error=True),
+        SimpleNamespace(type="span.model_request_start"),
+        # No end at all before the next start: also a retry.
+        SimpleNamespace(type="span.model_request_start"),
+        ok,
+        SimpleNamespace(type="span.model_request_start"),
+        ok,
+        SimpleNamespace(type="span.model_request_start"),
+    ]
+    events = [e for ev in stream for e in t.on_event(ev)]
+    starts = [e for e in events if isinstance(e, TurnStarted)]
+    assert [(e.turn, e.attempt) for e in starts] == [(1, 1), (1, 2), (1, 3), (2, 1), (3, 1)]
+    # The failed attempt is not a completed turn.
+    assert [e.turn for e in events if isinstance(e, TurnCompleted)] == [1, 2]

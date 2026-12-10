@@ -46,7 +46,7 @@ def log_fields(event: AgentEvent) -> dict[str, Any]:
         case RunStarted():
             base |= {"backend": event.backend, "model": event.model, "session_id": event.session_id}
         case TurnStarted():
-            base |= {"turn": event.turn, "model": event.model}
+            base |= {"turn": event.turn, "model": event.model, "attempt": event.attempt}
         case TurnCompleted():
             base |= {
                 "turn": event.turn,
@@ -117,6 +117,9 @@ class Observer:
 
     def _aggregate(self, event: AgentEvent) -> None:
         match event:
+            case TurnStarted(attempt=attempt) if attempt > 1:
+                # The abandoned attempt may have used tokens nobody reported.
+                self.usage = (self.usage or Usage()) + Usage(partial=True)
             case TurnCompleted():
                 self.turns += 1
                 self.usage = event.usage if self.usage is None else self.usage + event.usage
@@ -170,6 +173,14 @@ class Observer:
                         span.set_status(Status(StatusCode.ERROR))
                     span.end(end_time=_ns(event.ts))
             case TurnStarted():
+                abandoned = self._turn_spans.pop(event.agent, None)
+                if abandoned:  # the earlier attempt never completed
+                    if event.attempt == 1:
+                        logger.warning(
+                            "turn started before the last one ended", extra=log_fields(event)
+                        )
+                    abandoned.set_attribute("agent.turn.abandoned", True)
+                    abandoned.end(end_time=_ns(event.ts))
                 self._turn_spans[event.agent] = self._start(
                     f"chat {event.model}",
                     parent,
