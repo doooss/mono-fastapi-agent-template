@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass, field
 
+from agent_core.permissions import PermissionPolicy
 from agent_core.tools import ToolSpec, delegate_tool_name
 
 # `delegate_to_<name>` must still fit the tool name limit (54).
@@ -50,6 +51,9 @@ class AgentSpec:
     subagents: tuple[AgentSpec, ...] = ()
     loop: LoopPolicy = field(default_factory=LoopPolicy)
     context: ContextPolicy = field(default_factory=ContextPolicy)
+    permissions: PermissionPolicy = field(default_factory=PermissionPolicy)
+    """Which tool calls run without approval. A subagent also obeys the settings passed to
+    `Runner.stream` and its parent's ask / deny lists, but keeps its own auto_allow."""
 
     def __post_init__(self) -> None:
         if not _NAME_RE.fullmatch(self.name):
@@ -57,3 +61,7 @@ class AgentSpec:
         names = [t.name for t in self.tools] + [delegate_tool_name(s.name) for s in self.subagents]
         if len(names) != len(set(names)):
             raise ValueError(f"{self.name}: duplicate tool / subagent names")
+        # A typo in a deny list would silently leave the tool allowed.
+        unknown = (self.permissions.ask | self.permissions.deny) - set(names)
+        if unknown:
+            raise ValueError(f"{self.name}: permissions name unknown tools {sorted(unknown)}")

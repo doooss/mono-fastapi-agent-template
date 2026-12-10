@@ -174,7 +174,7 @@ class AgentSdkBackend:
         spec = ctx.spec
         call_ids = CallIds()
         fatal: list[BackendError] = []
-        tools = [self._sdk_tool(ctx, t, call_ids, fatal) for t in ctx.tools.values()]
+        tools = [self._sdk_tool(ctx, t, call_ids, fatal) for t in ctx.offered_tools]
         self._workdir.mkdir(parents=True, exist_ok=True)
         resume = (state or {}).get("sdk_session_id")
         if resume and not await asyncio.to_thread(self._transcript_exists, resume):
@@ -189,7 +189,7 @@ class AgentSdkBackend:
             system_prompt=system_prompt(spec),
             tools=[],
             mcp_servers={SERVER: create_sdk_mcp_server(name=SERVER, tools=tools)} if tools else {},
-            allowed_tools=[TOOL_PREFIX + name for name in ctx.tools],
+            allowed_tools=[TOOL_PREFIX + t.name for t in ctx.offered_tools],
             permission_mode="dontAsk",
             # Isolation: no CLAUDE.md / settings, no user-scope MCP servers, and the prompt is
             # sent as data — otherwise `@/path` would read local files and `/cmd` would run.

@@ -75,7 +75,7 @@ docs/ci-cd.md                CI · 릴리스 · 배포
 class LookupInput(ToolInput):
     order_id: str = Field(description="Order id, e.g. ORD-123")
 
-@tool()
+@tool(risk=Risk.READ)                 # 부작용 선언 — 없으면 승인 없이는 돌지 않는다
 async def lookup_order(args: LookupInput) -> str:
     """Look up an order's status."""
     return await orders.status(args.order_id)

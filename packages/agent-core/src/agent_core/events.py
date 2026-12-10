@@ -77,6 +77,8 @@ class ToolCall(_Event):
     call_id: str
     name: str
     input: dict[str, Any]
+    permission: Literal["allow", "ask", "human_only", "deny"] = "allow"
+    """Verdict of the permission gate. Anything but allow means the tool did not run."""
 
 
 class ToolResult(_Event):

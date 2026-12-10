@@ -114,7 +114,7 @@ class MessagesBackend:
         betas, context_param = context_management(spec.context)
         tools = [
             {"name": t.name, "description": t.description, "input_schema": t.input_schema()}
-            for t in ctx.tools.values()
+            for t in ctx.offered_tools
         ]
         params: dict[str, Any] = {
             "model": spec.model,

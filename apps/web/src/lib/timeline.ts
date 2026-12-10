@@ -1,4 +1,5 @@
 import type {
+  ToolPermission,
   AgentEvent,
   RunEventOut,
   RunOut,
@@ -15,6 +16,7 @@ export interface ToolActivity {
   isError: boolean;
   durationMs: number | null;
   status: 'running' | 'done' | 'error';
+  permission: ToolPermission;
   seq: number;
 }
 
@@ -264,6 +266,7 @@ export function buildRunInspection(
           isError: false,
           durationMs: null,
           status: 'running',
+          permission: event.permission ?? 'allow',
           seq: event.seq,
         };
         tools.push(item);
@@ -288,6 +291,7 @@ export function buildRunInspection(
             isError: event.is_error,
             durationMs: event.duration_ms,
             status: event.is_error ? 'error' : 'done',
+            permission: 'allow',
             seq: event.seq,
           });
         }

@@ -18,6 +18,7 @@ from agent_core.events import (
     TurnStarted,
     Usage,
 )
+from agent_core.permissions import Decision, PermissionPolicy, Risk, Verdict, decide
 from agent_core.runtime import (
     Backend,
     BackendError,
@@ -42,8 +43,11 @@ __all__ = [
     "ContextCompacted",
     "ContextEdited",
     "ContextPolicy",
+    "Decision",
     "InMemorySessionStore",
     "LoopPolicy",
+    "PermissionPolicy",
+    "Risk",
     "RunCompleted",
     "RunContext",
     "RunFailed",
@@ -63,5 +67,7 @@ __all__ = [
     "TurnCompleted",
     "TurnStarted",
     "Usage",
+    "Verdict",
+    "decide",
     "tool",
 ]

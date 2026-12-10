@@ -115,7 +115,11 @@ export interface ToolCallEvent extends BaseEvent {
   call_id: string;
   name: string;
   input: Record<string, unknown>;
+  /** 권한 판정 — allow 가 아니면 도구는 실행되지 않았다. 이전 기록에는 없다 */
+  permission?: ToolPermission;
 }
+
+export type ToolPermission = 'allow' | 'ask' | 'human_only' | 'deny';
 
 export interface ToolResultEvent extends BaseEvent {
   type: 'tool.result';

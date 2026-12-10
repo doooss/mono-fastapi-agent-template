@@ -67,7 +67,7 @@ def agent_definition(ctx: RunContext) -> dict[str, Any]:
                 "description": t.description,
                 "input_schema": t.input_schema(),
             }
-            for t in ctx.tools.values()
+            for t in ctx.offered_tools
         ],
     }
 

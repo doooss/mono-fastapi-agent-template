@@ -53,7 +53,7 @@ def log_fields(event: AgentEvent) -> dict[str, Any]:
                 **event.usage.model_dump(),
             }
         case ToolCall():
-            base |= {"call_id": event.call_id, "tool": event.name}
+            base |= {"call_id": event.call_id, "tool": event.name, "permission": event.permission}
         case ToolResult():
             base |= {
                 "call_id": event.call_id,
@@ -197,6 +197,7 @@ class Observer:
                         "gen_ai.operation.name": "execute_tool",
                         "gen_ai.tool.name": event.name,
                         "gen_ai.tool.call.id": event.call_id,
+                        "agent.tool.permission": event.permission,
                     },
                 )
             case ToolResult():

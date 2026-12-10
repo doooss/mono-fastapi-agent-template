@@ -11,6 +11,7 @@ from agent_core import (
     ContextPolicy,
     InMemorySessionStore,
     LoopPolicy,
+    Risk,
     RunCompleted,
     RunContext,
     RunFailed,
@@ -30,20 +31,20 @@ class EchoInput(ToolInput):
     text: str
 
 
-@tool()
+@tool(risk=Risk.READ)
 async def echo(args: EchoInput) -> str:
     """Echo text back."""
     return args.text
 
 
-@tool(timeout_s=0.01)
+@tool(risk=Risk.READ, timeout_s=0.01)
 async def slow(args: EchoInput) -> str:
     """Never finishes in time."""
     await asyncio.sleep(1)
     return args.text
 
 
-@tool()
+@tool(risk=Risk.READ)
 async def broken(args: EchoInput) -> str:
     """Always raises."""
     raise RuntimeError("db down")
@@ -188,7 +189,7 @@ class CountInput(ToolInput):
     n: int
 
 
-@tool()
+@tool(risk=Risk.READ)
 async def count(args: CountInput) -> str:
     """Count."""
     return str(args.n)

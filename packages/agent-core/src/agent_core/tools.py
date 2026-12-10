@@ -1,7 +1,7 @@
 """Tool definitions — one format, exported to every backend.
 
-The template ships no tools. Add one with `@tool` on an async function that takes a single
-pydantic model and returns text; register it in an `AgentSpec(tools=...)`.
+The template ships no tools. Add one with `@tool(risk=...)` on an async function that takes a
+single pydantic model and returns text; register it in an `AgentSpec(tools=...)`.
 """
 
 import inspect
@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from typing import Any, Literal, get_type_hints
 
 from pydantic import BaseModel, ConfigDict
+
+from agent_core.permissions import Risk
 
 ToolKind = Literal["tool", "subagent"]
 
@@ -43,6 +45,11 @@ class ToolSpec:
     # None = LoopPolicy.tool_timeout_s. Subagent delegation has no timeout (its loop is bounded).
     timeout_s: float | None = None
     kind: ToolKind = "tool"
+    # Undeclared = external: a tool runs without approval only once its author says it reads.
+    risk: Risk = Risk.EXTERNAL
+    persistent: bool = False
+    """Grants something that outlives the session (share link, API key, schedule): only a
+    person may approve it."""
 
     def __post_init__(self) -> None:
         if not TOOL_NAME_RE.fullmatch(self.name):
@@ -53,9 +60,15 @@ class ToolSpec:
 
 
 def tool[M: BaseModel](
-    *, name: str | None = None, description: str | None = None, timeout_s: float | None = None
+    *,
+    risk: Risk = Risk.EXTERNAL,
+    persistent: bool = False,
+    name: str | None = None,
+    description: str | None = None,
+    timeout_s: float | None = None,
 ) -> Callable[[Callable[[M], Awaitable[str]]], ToolSpec]:
-    """`@tool()` over `async def search(args: SearchInput) -> str` (docstring = description)."""
+    """`@tool(risk=Risk.READ)` over `async def search(args: SearchInput) -> str`
+    (docstring = description). See `agent_core.permissions` for risks."""
 
     def wrap(fn: Callable[[M], Awaitable[str]]) -> ToolSpec:
         params = list(inspect.signature(fn).parameters)
@@ -72,6 +85,8 @@ def tool[M: BaseModel](
             input_model=model,
             handler=fn,
             timeout_s=timeout_s,
+            risk=risk,
+            persistent=persistent,
         )
 
     return wrap

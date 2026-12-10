@@ -34,6 +34,7 @@ from agent_core.events import (
     child_agent_path,
 )
 from agent_core.observe import Observer
+from agent_core.permissions import Decision, PermissionPolicy, Risk, Verdict, decide
 from agent_core.spec import AgentSpec
 from agent_core.tools import ToolSpec, delegate_tool_name
 
@@ -93,9 +94,14 @@ class RunContext:
         backend: Backend,
         sink: Sink,
         agent_path: str = "main",
+        policy: PermissionPolicy | None = None,
     ) -> None:
         self.run_id = run_id
         self.spec = spec
+        # The agent's own policy, tightened by what is above it (settings, parent agent).
+        self._above = policy
+        # Always concrete (auto_allow set), so passing it on can never mean "narrow nothing".
+        self.policy = spec.permissions.tightened(policy or PermissionPolicy())
         self.backend = backend
         self.agent_path = agent_path
         self._sink = sink
@@ -108,6 +114,18 @@ class RunContext:
             name = delegate_tool_name(sub.name)
             self._subagents[name] = sub
             self.tools[name] = _delegate_tool(sub)
+
+    @property
+    def offered_tools(self) -> list[ToolSpec]:
+        """Tools the model is shown. Denied tools are left out so it does not keep trying."""
+        return [t for t in self.tools.values() if t.name not in self.policy.deny]
+
+    def _child_policy(self) -> PermissionPolicy:
+        """What a subagent inherits: the settings above this agent and this agent's ask / deny
+        lists. Not this agent's auto_allow: a read-only orchestrator may delegate to a
+        subagent that is allowed to reach the network."""
+        own = PermissionPolicy(ask=self.policy.ask, deny=self.policy.deny)
+        return own.tightened(self._above)
 
     async def emit(self, event: AgentEvent) -> None:
         event.agent = self.agent_path
@@ -124,7 +142,11 @@ class RunContext:
 
     async def execute_tool(self, call_id: str, name: str, raw_input: dict[str, Any]) -> ToolOutcome:
         """Run one tool call. Never raises except BackendError (the run must fail)."""
-        sub = self._subagents.get(name)
+        spec = self.tools.get(name)
+        decision = decide(spec, self.policy) if spec is not None else None
+        refused = decision is not None and decision.verdict is not Verdict.ALLOW
+        # A refused delegation is reported as a tool call: no subagent ever started.
+        sub = None if refused else self._subagents.get(name)
         if sub is not None:
             task = raw_input.get("task")
             await self.emit(
@@ -133,13 +155,22 @@ class RunContext:
                 )
             )
         else:
-            await self.emit(ToolCall(call_id=call_id, name=name, input=raw_input))
+            await self.emit(
+                ToolCall(
+                    call_id=call_id,
+                    name=name,
+                    input=raw_input,
+                    permission=decision.verdict if decision else Verdict.ALLOW,
+                )
+            )
 
         started = time.perf_counter()
-        if sub is not None:
+        if decision is not None and refused:
+            content, is_error = _refusal(decision), True
+        elif sub is not None:
             content, is_error = await self._delegate(sub, call_id, raw_input)
         else:
-            content, is_error = await self._invoke(self.tools.get(name), name, raw_input)
+            content, is_error = await self._invoke(spec, name, raw_input)
         content = clip(content, self.spec.context.tool_result_max_chars)
         duration_ms = round((time.perf_counter() - started) * 1000)
 
@@ -201,6 +232,7 @@ class RunContext:
             backend=self.backend,
             sink=self._sink,
             agent_path=child_agent_path(self.agent_path, sub.name, call_id),
+            policy=self._child_policy(),
         )
         # A child's BackendError propagates: the whole run fails, as on every backend.
         result = await self.backend.run(child, args.task, None)
@@ -210,6 +242,16 @@ class RunContext:
                 False,
             )
         return child.output, False
+
+
+def _refusal(decision: Decision) -> str:
+    """What the model reads for a call that did not run. It must not retry the same call."""
+    if decision.verdict is Verdict.DENY:
+        return f"Not allowed: {decision.reason}. Do not retry; continue without this tool."
+    return (
+        f"Not run: {decision.reason}, and this run cannot ask for approval. "
+        "Do not retry; say what you wanted to do and why in your reply."
+    )
 
 
 def _json_numbers(value: Any) -> Any:
@@ -244,6 +286,8 @@ def _delegate_tool(sub: AgentSpec) -> ToolSpec:
         input_model=DelegateInput,
         handler=unreachable,
         kind="subagent",
+        # The subagent's own tool calls are gated one by one, under this run's policy too.
+        risk=Risk.READ,
     )
 
 
@@ -297,8 +341,11 @@ class Runner:
         backend: str,
         session_id: str,
         run_id: str | None = None,
+        permissions: PermissionPolicy | None = None,
     ) -> AsyncIterator[AgentEvent]:
-        """Run one turn of a session. Closing the iterator cancels the run."""
+        """Run one turn of a session. Closing the iterator cancels the run.
+
+        `permissions` (user or deployment settings) can only tighten `spec.permissions`."""
         impl = self._backends[backend]
         run_id = run_id or uuid.uuid4().hex
         queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
@@ -312,7 +359,7 @@ class Runner:
             observer.on_event(event)
             await queue.put(event)
 
-        root = RunContext(run_id=run_id, spec=spec, backend=impl, sink=sink)
+        root = RunContext(run_id=run_id, spec=spec, backend=impl, sink=sink, policy=permissions)
 
         async def drive() -> None:
             started = time.perf_counter()

@@ -121,6 +121,8 @@ describe('timeline state and inspection', () => {
     expect(inspection.tools).toHaveLength(1);
     expect(inspection.tools[0]?.status).toBe('error');
     expect(inspection.tools[0]?.durationMs).toBe(35);
+    // 판정 필드가 없는 이전 기록은 allow 로 읽는다
+    expect(inspection.tools[0]?.permission).toBe('allow');
     expect(inspection.contextNotices).toHaveLength(1);
     expect(inspection.contextNotices[0]?.kind).toBe('compacted');
   });
@@ -187,5 +189,21 @@ describe('timeline state and inspection', () => {
     });
     expect(cancelled.status).toBe('cancelled');
     expect(cancelled.turnsCount).toBe(1);
+  });
+
+  it('keeps the permission verdict of a call that did not run', () => {
+    const inspection = buildRunInspection(
+      'run3',
+      normalizeStoredEvents('run3', [
+        {
+          seq: 1,
+          type: 'tool.call',
+          agent: 'main',
+          ts: 1,
+          payload: { call_id: 't1', name: 'send_email', input: {}, permission: 'ask' },
+        },
+      ]),
+    );
+    expect(inspection.tools[0]?.permission).toBe('ask');
   });
 });
