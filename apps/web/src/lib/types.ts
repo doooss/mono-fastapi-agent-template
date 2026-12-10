@@ -65,10 +65,13 @@ export interface RunOut {
   stop_reason: string | null;
   error_code: string | null;
   turns: number;
-  input_tokens: number;
-  output_tokens: number;
-  cache_read_tokens: number;
-  cache_write_tokens: number;
+  /** null: the provider never reported that count. */
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  /** Some model calls did not report usage: the totals are a lower bound. */
+  usage_partial?: boolean;
   duration_ms: number | null;
   created_at: string;
   completed_at: string | null;
@@ -82,12 +85,15 @@ export interface RunEventOut {
   payload: Record<string, unknown>;
 }
 
+/** A count the provider did not send is null, not 0. */
 export interface Usage {
-  input_tokens: number;
-  output_tokens: number;
-  cache_read_tokens: number;
-  cache_write_tokens: number;
-  context_tokens?: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  cache_read_tokens: number | null;
+  cache_write_tokens: number | null;
+  context_tokens?: number | null;
+  /** A total where some model calls did not report a count: a lower bound. */
+  partial?: boolean;
 }
 
 interface BaseEvent {

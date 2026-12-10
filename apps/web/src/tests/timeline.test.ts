@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { formatTokens } from '../lib/format';
 import {
+  addUsage,
   applyLiveEvent,
   buildRunInspection,
   createLiveRunState,
@@ -237,5 +239,30 @@ describe('timeline state and inspection', () => {
     expect(waitingApprovals([asked, end('approval_required')]).map((e) => e.call_id)).toEqual(['c1']);
     expect(waitingApprovals([asked, end('end_turn')])).toEqual([]);
     expect(waitingApprovals([asked])).toEqual([]);
+  });
+});
+
+describe('usage', () => {
+  const known = { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 };
+  const unknown = {
+    input_tokens: null,
+    output_tokens: null,
+    cache_read_tokens: null,
+    cache_write_tokens: null,
+  };
+
+  it('keeps unknown counts unknown and marks a mixed total as a lower bound', () => {
+    expect(addUsage(known, known)).toMatchObject({ input_tokens: 20, partial: false });
+    expect(addUsage(unknown, unknown)).toMatchObject({ input_tokens: null, partial: false });
+    expect(addUsage(known, unknown)).toMatchObject({ input_tokens: 10, partial: true });
+    expect(addUsage(addUsage(known, unknown), known).partial).toBe(true);
+    const cacheOnly = { ...known, cache_read_tokens: null };
+    expect(addUsage(known, cacheOnly)).toMatchObject({ input_tokens: 20, partial: false });
+  });
+
+  it('shows an unknown count as a dash and a lower bound with ≥', () => {
+    expect(formatTokens(null)).toBe('—');
+    expect(formatTokens(0)).toBe('0');
+    expect(formatTokens(1500, true)).toBe('≥1.5k');
   });
 });

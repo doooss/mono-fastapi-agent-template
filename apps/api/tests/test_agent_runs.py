@@ -7,7 +7,17 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import String, func, select, update
 
-from agent_core import AgentSpec, Backend, BackendError, Risk, StopReason, ToolCall, ToolInput, tool
+from agent_core import (
+    AgentSpec,
+    Backend,
+    BackendError,
+    Risk,
+    StopReason,
+    ToolCall,
+    ToolInput,
+    Usage,
+    tool,
+)
 from agent_core.audit import AuditRecord, AuditStatus
 from agent_core.testing import ScriptedBackend, ScriptedTurn
 from api.modules.agents import service as service_module
@@ -122,6 +132,8 @@ async def test_a_running_run_blocks_its_session_until_it_goes_stale(
     assert (blocked.status_code, blocked.json()["code"]) == (409, "RUN_IN_PROGRESS")
     assert resumed.status_code == 200
     assert (reaped["status"], reaped["error_code"]) == ("failed", "RUN_INTERRUPTED")
+    # It used an unknown amount: not a known 0.
+    assert reaped["input_tokens"] is None
 
 
 async def test_agents_and_sessions_support_listing_reading_and_cascading_delete(
@@ -395,3 +407,45 @@ async def test_an_audit_row_the_database_rejects_never_blocks_finishing_the_run(
     assert response.status_code == 200
     assert [r["status"] for r in runs["items"]] == ["completed"]
     assert audit["items"] == []
+
+
+@pytest.mark.parametrize(
+    ("usages", "expected"),
+    [
+        # Never reported: unknown, not 0.
+        ((Usage(), Usage()), (None, None, False)),
+        # One call reported, one did not: the total is a lower bound.
+        ((Usage(input_tokens=3, output_tokens=1), Usage()), (3, 1, True)),
+    ],
+    ids=["unreported", "partial"],
+)
+async def test_runs_record_unreported_usage_as_unknown(
+    make_app: Callable[..., FastAPI],
+    usages: tuple[Usage, Usage],
+    expected: tuple[int | None, int | None, bool],
+) -> None:
+    @tool(risk=Risk.READ)
+    async def lookup(args: NoteInput) -> str:
+        """Look up."""
+        return "found"
+
+    spec = AgentSpec(
+        name="assistant", description="d", model="m", instructions=("x",), tools=(lookup,)
+    )
+    script = ScriptedBackend(
+        {
+            "assistant": [
+                ScriptedTurn(tool_calls=[("lookup", {"text": "q"})], usage=usages[0]),
+                ScriptedTurn(text="ok", usage=usages[1]),
+            ]
+        }
+    )
+    app = make_app({"messages": script}, {"assistant": spec})
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c,
+    ):
+        response = await run(c, {"input": "go"})
+        session_id = response.headers["x-session-id"]
+        (row,) = (await c.get(f"/v1/sessions/{session_id}/runs")).json()["data"]["items"]
+    assert (row["input_tokens"], row["output_tokens"], row["usage_partial"]) == expected

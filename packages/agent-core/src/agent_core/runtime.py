@@ -33,6 +33,7 @@ from agent_core.events import (
     ToolResult,
     TurnCompleted,
     TurnStarted,
+    Usage,
     child_agent_path,
 )
 from agent_core.observe import Observer
@@ -530,7 +531,7 @@ class Runner:
                         stop_reason=result.stop_reason,
                         output=root.output,
                         turns=observer.turns,
-                        usage=observer.usage,
+                        usage=observer.usage or Usage.zero(),
                         duration_ms=round((time.perf_counter() - started) * 1000),
                     )
                 )

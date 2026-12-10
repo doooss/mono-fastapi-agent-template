@@ -46,7 +46,7 @@ def test_sdk_stream_events_become_one_turn_with_merged_usage() -> None:
         {
             "type": "message_delta",
             "delta": {"stop_reason": "tool_use"},
-            "usage": {"output_tokens": 9},
+            "usage": {"output_tokens": 9, "input_tokens": 0, "cache_creation_input_tokens": 0},
         },
         {"type": "message_stop"},
     ]
@@ -61,7 +61,23 @@ def test_sdk_stream_events_become_one_turn_with_merged_usage() -> None:
         100,
     )
     assert end.usage.output_tokens == 9
+    # Reported as 0 is 0; a later 0 does not wipe a known count.
+    assert end.usage.cache_write_tokens == 0
     assert not t.turn_open
+
+
+def test_sdk_usage_never_sent_stays_unknown() -> None:
+    t = StreamTranslator("m")
+    raw: list[dict[str, Any]] = [
+        {"type": "message_start", "message": {}},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+        {"type": "message_stop"},
+    ]
+    end = [e for r in raw for e in t.on_event(r)][-1]
+    assert isinstance(end, TurnCompleted)
+    assert end.usage.input_tokens is None
+    assert end.usage.output_tokens is None
+    assert end.usage.context_tokens is None
 
 
 def test_managed_turn_end_waits_for_late_text_and_takes_the_tool_use_reason() -> None:

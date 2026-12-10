@@ -54,12 +54,21 @@ CLAIM_TIMEOUT_S = 30.0
 
 
 def _usage(raw: dict[str, Any], base: Usage | None = None) -> Usage:
+    """message_start's counts, updated by message_delta's. A count never sent stays None; a 0
+    in a later delta does not wipe a count already known."""
     current = base or Usage()
+
+    def pick(key: str, old: int | None) -> int | None:
+        value = raw.get(key)
+        if not isinstance(value, int) or (value == 0 and old is not None):
+            return old
+        return value
+
     return Usage(
-        input_tokens=raw.get("input_tokens") or current.input_tokens,
-        output_tokens=raw.get("output_tokens") or current.output_tokens,
-        cache_read_tokens=raw.get("cache_read_input_tokens") or current.cache_read_tokens,
-        cache_write_tokens=raw.get("cache_creation_input_tokens") or current.cache_write_tokens,
+        input_tokens=pick("input_tokens", current.input_tokens),
+        output_tokens=pick("output_tokens", current.output_tokens),
+        cache_read_tokens=pick("cache_read_input_tokens", current.cache_read_tokens),
+        cache_write_tokens=pick("cache_creation_input_tokens", current.cache_write_tokens),
     )
 
 

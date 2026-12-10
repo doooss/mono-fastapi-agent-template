@@ -84,6 +84,7 @@ function RunCard({
   turns,
   inputTokens,
   outputTokens,
+  usagePartial,
   durationMs,
   errorCode,
   errorMessage,
@@ -97,8 +98,9 @@ function RunCard({
   output: string;
   status: RunStatus;
   turns: number;
-  inputTokens: number;
-  outputTokens: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  usagePartial: boolean;
   durationMs: number | null;
   errorCode: string | null;
   errorMessage: string | null;
@@ -173,9 +175,16 @@ function RunCard({
                 {turns}턴
               </span>
             ) : null}
-            {inputTokens > 0 || outputTokens > 0 ? (
-              <span className="inline-flex items-center gap-1 font-mono">
-                {formatTokens(inputTokens)} in / {formatTokens(outputTokens)} out
+            {(inputTokens ?? 0) > 0 ||
+            (outputTokens ?? 0) > 0 ||
+            usagePartial ||
+            (turns > 0 && inputTokens === null) ? (
+              <span
+                className="inline-flex items-center gap-1 font-mono"
+                title={usagePartial ? '일부 모델 호출이 사용량을 보고하지 않아 최솟값입니다' : undefined}
+              >
+                {formatTokens(inputTokens, usagePartial)} in /{' '}
+                {formatTokens(outputTokens, usagePartial)} out
               </span>
             ) : null}
             {durationMs !== null ? (
@@ -315,6 +324,7 @@ export function ChatTimeline({
             turns={run.turns}
             inputTokens={run.input_tokens}
             outputTokens={run.output_tokens}
+            usagePartial={run.usage_partial ?? false}
             durationMs={run.duration_ms}
             errorCode={run.error_code}
             errorMessage={errorMessagesByRunId[run.id] ?? null}
@@ -334,6 +344,7 @@ export function ChatTimeline({
             turns={liveInspection.turnsCount}
             inputTokens={liveInspection.usage.input_tokens}
             outputTokens={liveInspection.usage.output_tokens}
+            usagePartial={liveInspection.usage.partial ?? false}
             durationMs={liveInspection.durationMs}
             errorCode={liveRun.errorCode}
             errorMessage={liveRun.errorMessage}

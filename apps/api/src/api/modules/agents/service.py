@@ -233,6 +233,7 @@ class AgentRunService:
                     "output_tokens": final.usage.output_tokens,
                     "cache_read_tokens": final.usage.cache_read_tokens,
                     "cache_write_tokens": final.usage.cache_write_tokens,
+                    "usage_partial": final.usage.partial,
                 }
             case RunFailed():
                 values |= {"status": "failed", "error_code": final.code}

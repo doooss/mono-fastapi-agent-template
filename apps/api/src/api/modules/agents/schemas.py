@@ -70,10 +70,11 @@ class RunOut(BaseModel):
     stop_reason: str | None
     error_code: str | None
     turns: int
-    input_tokens: int
-    output_tokens: int
-    cache_read_tokens: int
-    cache_write_tokens: int
+    input_tokens: int | None
+    output_tokens: int | None
+    cache_read_tokens: int | None
+    cache_write_tokens: int | None
+    usage_partial: bool
     duration_ms: int | None
     created_at: datetime
     completed_at: datetime | None

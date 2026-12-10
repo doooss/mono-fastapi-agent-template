@@ -97,7 +97,8 @@ class Observer:
         self.run_id = run_id
         self.agent = agent
         self.backend = backend
-        self.usage = Usage()
+        self.usage: Usage | None = None
+        """Summed over the run's model calls; None before the first."""
         self.turns = 0
         self.tool_calls = 0
         self.tool_errors = 0
@@ -118,7 +119,7 @@ class Observer:
         match event:
             case TurnCompleted():
                 self.turns += 1
-                self.usage = self.usage + event.usage
+                self.usage = event.usage if self.usage is None else self.usage + event.usage
             case ToolResult() | SubagentCompleted():
                 self.tool_calls += 1
                 self.tool_errors += int(event.is_error)
@@ -179,14 +180,16 @@ class Observer:
                 span = self._turn_spans.pop(event.agent, None)
                 if span:
                     usage = event.usage
+                    counts = {
+                        "gen_ai.usage.input_tokens": usage.input_tokens,
+                        "gen_ai.usage.output_tokens": usage.output_tokens,
+                        "gen_ai.usage.cache_read.input_tokens": usage.cache_read_tokens,
+                        "gen_ai.usage.cache_creation.input_tokens": usage.cache_write_tokens,
+                    }
                     span.set_attributes(
-                        {
-                            "gen_ai.usage.input_tokens": usage.input_tokens,
-                            "gen_ai.usage.output_tokens": usage.output_tokens,
-                            "gen_ai.usage.cache_read.input_tokens": usage.cache_read_tokens,
-                            "gen_ai.usage.cache_creation.input_tokens": usage.cache_write_tokens,
-                            "gen_ai.response.finish_reasons": [event.stop_reason or ""],
-                        }
+                        # A count not reported is left off, not recorded as 0.
+                        {k: v for k, v in counts.items() if v is not None}
+                        | {"gen_ai.response.finish_reasons": [event.stop_reason or ""]}
                     )
                     span.end(end_time=_ns(event.ts))
             case ToolCall():

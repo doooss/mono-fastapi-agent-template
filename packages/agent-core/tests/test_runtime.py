@@ -283,3 +283,41 @@ async def test_the_memory_store_keeps_a_copy_like_a_database() -> None:
     await store.save_state("s", history)
     history["messages"].append({"role": "assistant"})
     assert await store.load_state("s") == {"messages": [{"role": "user"}]}
+
+
+def test_usage_sums_known_counts_and_marks_a_partial_total() -> None:
+    known = Usage(input_tokens=10, output_tokens=5, cache_read_tokens=0, cache_write_tokens=0)
+    unknown = Usage()
+    assert (known + known).partial is False
+    total = known + unknown
+    assert (total.input_tokens, total.partial) == (10, True)
+    assert (unknown + unknown).input_tokens is None
+    assert (unknown + unknown).partial is False
+    assert (total + known).partial  # once a lower bound, always a lower bound
+    # Cache counts sent on some calls only do not make input / output look incomplete.
+    cached = Usage(input_tokens=1, output_tokens=1, cache_read_tokens=4)
+    assert (known + cached).partial is False
+    assert (known + cached).cache_read_tokens == 4
+    assert Usage(input_tokens=7).context_tokens == 7
+    assert Usage().context_tokens is None
+
+
+async def test_a_run_total_is_partial_when_a_turn_reported_no_usage() -> None:
+    spec = AgentSpec(
+        name="main_agent", description="d", model="m", instructions=("x",), tools=(echo,)
+    )
+    backend = ScriptedBackend(
+        {
+            "main_agent": [
+                ScriptedTurn(tool_calls=[("echo", {"text": "a"})], usage=Usage()),
+                ScriptedTurn(text="done"),
+            ]
+        }
+    )
+    runner = Runner({"scripted": backend}, InMemorySessionStore())
+    events = [
+        e async for e in runner.stream(spec=spec, backend="scripted", session_id="s", prompt="go")
+    ]
+    final = events[-1]
+    assert isinstance(final, RunCompleted)
+    assert (final.usage.input_tokens, final.usage.partial) == (10, True)

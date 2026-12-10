@@ -13,24 +13,45 @@ StopReason = Literal["end_turn", "max_turns", "refusal", "budget", "cancelled", 
 The next run of the session answers them by `call_id`."""
 
 
+_COUNTS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+
+
+def _plus(a: int | None, b: int | None) -> int | None:
+    return None if a is None and b is None else (a or 0) + (b or 0)
+
+
 class Usage(BaseModel):
-    input_tokens: int = 0
-    output_tokens: int = 0
-    cache_read_tokens: int = 0
-    cache_write_tokens: int = 0
+    """Token counts. A count the provider did not send is None, not 0: unknown is not free."""
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
+    partial: bool = False
+    """A total over model calls where some did not report input or output: a lower bound.
+    Cache counts are summed over the calls that sent them; a provider that sends them on some
+    calls only does not make the input / output totals look incomplete."""
 
     @computed_field  # type: ignore[prop-decorator]
     @property
-    def context_tokens(self) -> int:
+    def context_tokens(self) -> int | None:
         # Prompt size the model saw. Uncached input alone undercounts once caching kicks in.
-        return self.input_tokens + self.cache_read_tokens + self.cache_write_tokens
+        if self.input_tokens is None:
+            return None
+        return self.input_tokens + (self.cache_read_tokens or 0) + (self.cache_write_tokens or 0)
+
+    @classmethod
+    def zero(cls) -> Usage:
+        """The total of no model calls: known to be nothing."""
+        return cls(input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0)
 
     def __add__(self, other: Usage) -> Usage:
+        mine, theirs = [getattr(self, f) for f in _COUNTS], [getattr(other, f) for f in _COUNTS]
         return Usage(
-            input_tokens=self.input_tokens + other.input_tokens,
-            output_tokens=self.output_tokens + other.output_tokens,
-            cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
-            cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
+            **{f: _plus(a, b) for f, a, b in zip(_COUNTS, mine, theirs, strict=True)},
+            partial=self.partial
+            or other.partial
+            or any((a is None) != (b is None) for a, b in zip(mine[:2], theirs[:2], strict=True)),
         )
 
 
