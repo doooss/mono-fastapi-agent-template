@@ -6,6 +6,7 @@ import {
   createLiveRunState,
   extractFailureMessage,
   normalizeStoredEvents,
+  waitingApprovals,
 } from '../lib/timeline';
 import type { AgentEvent, RunEventOut, RunOut } from '../lib/types';
 
@@ -205,5 +206,36 @@ describe('timeline state and inspection', () => {
       ]),
     );
     expect(inspection.tools[0]?.permission).toBe('ask');
+  });
+
+  it('lists the calls a run stopped at only when it stopped for approval', () => {
+    const asked: AgentEvent = {
+      type: 'approval.requested',
+      run_id: 'r',
+      seq: 2,
+      ts: 1,
+      agent: 'main',
+      call_id: 'c1',
+      name: 'send_note',
+      input: { text: 'hi' },
+      permission: 'ask',
+      reason: 'external needs approval',
+    };
+    const end = (stop_reason: 'approval_required' | 'end_turn'): AgentEvent => ({
+      type: 'run.completed',
+      run_id: 'r',
+      seq: 3,
+      ts: 2,
+      agent: 'main',
+      session_id: 's',
+      stop_reason,
+      output: '',
+      turns: 1,
+      usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+      duration_ms: 1,
+    });
+    expect(waitingApprovals([asked, end('approval_required')]).map((e) => e.call_id)).toEqual(['c1']);
+    expect(waitingApprovals([asked, end('end_turn')])).toEqual([]);
+    expect(waitingApprovals([asked])).toEqual([]);
   });
 });

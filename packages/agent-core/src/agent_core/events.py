@@ -8,7 +8,9 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, computed_field
 
-StopReason = Literal["end_turn", "max_turns", "refusal", "budget", "cancelled"]
+StopReason = Literal["end_turn", "max_turns", "refusal", "budget", "cancelled", "approval_required"]
+"""`approval_required`: the run stopped at tool calls that wait for a person (`approval.requested`).
+The next run of the session answers them by `call_id`."""
 
 
 class Usage(BaseModel):
@@ -77,8 +79,9 @@ class ToolCall(_Event):
     call_id: str
     name: str
     input: dict[str, Any]
-    permission: Literal["allow", "ask", "human_only", "deny"] = "allow"
-    """Verdict of the permission gate. Anything but allow means the tool did not run."""
+    permission: Literal["allow", "approved", "ask", "human_only", "deny"] = "allow"
+    """Verdict of the permission gate: allow (by policy) and approved (by a person) run; ask,
+    human_only and deny do not."""
 
 
 class ToolResult(_Event):
@@ -88,6 +91,18 @@ class ToolResult(_Event):
     output: str
     is_error: bool
     duration_ms: int
+
+
+class ApprovalRequested(_Event):
+    """A tool call that waits for a person. It has not run; the run stops after this turn's
+    other calls and the next run answers it by `call_id`."""
+
+    type: Literal["approval.requested"] = "approval.requested"
+    call_id: str
+    name: str
+    input: dict[str, Any]
+    permission: Literal["ask", "human_only"]
+    reason: str
 
 
 class SubagentStarted(_Event):
@@ -140,6 +155,7 @@ AgentEvent = Annotated[
     | TurnCompleted
     | ToolCall
     | ToolResult
+    | ApprovalRequested
     | SubagentStarted
     | SubagentCompleted
     | ContextCompacted

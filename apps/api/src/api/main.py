@@ -12,7 +12,7 @@ from anthropic import AsyncAnthropic
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from agent_core import Backend, Runner
+from agent_core import AgentSpec, Backend, Runner
 from api.modules.agents.registry import build_agents
 from api.modules.agents.router import router as agents_router
 from api.modules.agents.service import AgentRunService, SqlSessionStore
@@ -59,7 +59,10 @@ def build_backends(settings: Settings) -> dict[str, Backend]:
 
 
 def create_app(
-    settings: Settings | None = None, *, backends: Mapping[str, Backend] | None = None
+    settings: Settings | None = None,
+    *,
+    backends: Mapping[str, Backend] | None = None,
+    agents: Mapping[str, AgentSpec] | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     configure_logging(
@@ -93,7 +96,7 @@ def create_app(
     app.state.settings = settings
     app.state.db = db
     app.state.agent_service = AgentRunService(
-        db, runner, build_agents(settings), default_backend=settings.AGENT_BACKEND
+        db, runner, agents or build_agents(settings), default_backend=settings.AGENT_BACKEND
     )
 
     expose = not settings.is_production

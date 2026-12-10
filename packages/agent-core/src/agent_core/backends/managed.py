@@ -28,7 +28,14 @@ from agent_core.events import (
     TurnStarted,
     Usage,
 )
-from agent_core.runtime import BackendError, BackendResult, RunContext, SessionState
+from agent_core.runtime import (
+    BackendError,
+    BackendResult,
+    PendingCall,
+    RunContext,
+    SessionState,
+    ToolOutcome,
+)
 
 logger = logging.getLogger("agent_core.backends.managed")
 
@@ -51,6 +58,28 @@ async def _settle(tasks: list[asyncio.Task[None]]) -> None:
             task.cancel()
         raise failed.exception()  # type: ignore[misc]
     tasks.clear()
+
+
+def custom_tool_result(call_id: str, outcome: ToolOutcome) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "type": "user.custom_tool_result",
+        "custom_tool_use_id": call_id,
+        "is_error": outcome.is_error,
+    }
+    if outcome.content:
+        result["content"] = [{"type": "text", "text": outcome.content}]
+    return result
+
+
+def opening_events(
+    answered: list[tuple[PendingCall, ToolOutcome]], prompt: str | None
+) -> list[dict[str, Any]]:
+    """What a run sends first: results for the calls the session still waits on, then the
+    new message. Both go in one request so the session never sees a message before them."""
+    events = [custom_tool_result(call.call_id, outcome) for call, outcome in answered]
+    if prompt is not None:
+        events.append({"type": "user.message", "content": [{"type": "text", "text": prompt}]})
+    return events
 
 
 def agent_definition(ctx: RunContext) -> dict[str, Any]:
@@ -133,6 +162,7 @@ class ManagedTranslator:
 
 class ManagedBackend:
     name = "managed"
+    supports_approval = True
 
     def __init__(self, client: AsyncAnthropic, *, environment_name: str) -> None:
         self._client = client
@@ -142,13 +172,17 @@ class ManagedBackend:
         self._provision_lock = asyncio.Lock()
         self._background: set[asyncio.Task[None]] = set()
 
-    async def run(self, ctx: RunContext, prompt: str, state: SessionState | None) -> BackendResult:
+    async def run(
+        self, ctx: RunContext, prompt: str | None, state: SessionState | None
+    ) -> BackendResult:
         try:
             return await self._run(ctx, prompt, state)
         except anthropic.AnthropicError as exc:
             raise from_anthropic(exc) from exc
 
-    async def _run(self, ctx: RunContext, prompt: str, state: SessionState | None) -> BackendResult:
+    async def _run(
+        self, ctx: RunContext, prompt: str | None, state: SessionState | None
+    ) -> BackendResult:
         sessions = self._client.beta.sessions
         session_id = (state or {}).get("managed_session_id")
         if not session_id:
@@ -162,13 +196,12 @@ class ManagedBackend:
         stream = await sessions.events.stream(session_id)
         try:
             async with stream:
-                # Stream first, then send: nothing between the two is missed.
-                await sessions.events.send(
-                    session_id,
-                    events=[
-                        {"type": "user.message", "content": [{"type": "text", "text": prompt}]}
-                    ],
-                )
+                # Stream first, then send: nothing between the two is missed. The session still
+                # waits on the calls the previous run stopped at, so their results go first.
+                answered = await ctx.resume_pending() if ctx.resume_calls else []
+                await self._open(session_id, answered, prompt)
+                if ctx.resume_calls:
+                    await ctx.checkpoint(keep)
                 async for event in stream:
                     if (
                         event.type == "span.model_request_start"
@@ -189,6 +222,10 @@ class ManagedBackend:
                             reason = event.stop_reason.type
                             if reason == "requires_action":
                                 await _settle(answering)
+                                if ctx.pending:
+                                    # Leave the session waiting on those calls; the next run
+                                    # sends their results.
+                                    return BackendResult("approval_required", keep)
                                 continue
                             if reason == "retries_exhausted":
                                 raise BackendError(
@@ -223,15 +260,31 @@ class ManagedBackend:
                 pending.cancel()
         raise BackendError("UPSTREAM_ERROR", "에이전트 세션 스트림이 예기치 않게 끝났습니다.")
 
+    async def _open(
+        self, session_id: str, answered: list[tuple[PendingCall, ToolOutcome]], prompt: str | None
+    ) -> None:
+        sessions = self._client.beta.sessions
+        try:
+            await sessions.events.send(session_id, events=opening_events(answered, prompt))  # type: ignore[arg-type]
+        except anthropic.BadRequestError:
+            # Calls a failed resume already took may have been answered, or cleared by its
+            # interrupt: the session no longer waits on them. Resend without them rather than
+            # failing every later run on this session.
+            fresh = [(c, o) for c, o in answered if not c.answering]
+            if len(fresh) == len(answered):
+                raise
+            logger.warning(
+                "dropped results the session no longer waits on", extra={"session": session_id}
+            )
+            events = opening_events(fresh, prompt)
+            if events:
+                await sessions.events.send(session_id, events=events)  # type: ignore[arg-type]
+
     async def _answer(self, ctx: RunContext, session_id: str, event: Any) -> None:
         outcome = await ctx.execute_tool(event.id, event.name, dict(event.input))
-        result: dict[str, Any] = {
-            "type": "user.custom_tool_result",
-            "custom_tool_use_id": event.id,
-            "is_error": outcome.is_error,
-        }
-        if outcome.content:
-            result["content"] = [{"type": "text", "text": outcome.content}]
+        if outcome.pending:
+            return
+        result = custom_tool_result(event.id, outcome)
         await self._client.beta.sessions.events.send(session_id, events=[result])  # type: ignore[list-item]
 
     async def _interrupt(self, session_id: str) -> None:

@@ -24,7 +24,11 @@ async def search(args: SearchInput) -> str:
 
 → `AgentSpec(tools=(search,))`.
 
-**`risk` 는 도구가 낼 수 있는 부작용이다** (`agent_core/permissions.py`). 선언하지 않으면 `EXTERNAL` 로 보고 승인 없이는 돌지 않는다. 세션이 끝나도 남는 권한을 만드는 도구(공유 링크 · API 키 · 예약 작업)는 `persistent=True` — 사람만 승인할 수 있다. `AgentSpec(permissions=PermissionPolicy(...))` 로 자동 허용 위험(기본: read 만) · 항상 묻거나 막을 도구를 정한다. 사용자 · 배포 설정(`Runner.stream(permissions=...)`)은 이를 더 엄격하게만 바꾸고, 정하지 않은 항목은 그대로 둔다. 서브에이전트는 설정과 부모의 ask / deny 를 따르되 자동 허용 위험은 자기 것을 쓴다. 막은 도구는 모델에 보이지 않고, 승인이 필요한 호출은 실행되지 않은 채 오류 결과로 간다. 실패는 예외로 던지면 된다 — 모델에는 오류 결과로 간다. 결과는 문자열, 크기는 `ContextPolicy.tool_result_max_chars` 로 잘린다.
+**`risk` 는 도구가 낼 수 있는 부작용이다** (`agent_core/permissions.py`). 선언하지 않으면 `EXTERNAL` 로 보고 승인 없이는 돌지 않는다. 세션이 끝나도 남는 권한을 만드는 도구(공유 링크 · API 키 · 예약 작업)는 `persistent=True` — 사람만 승인할 수 있다. `AgentSpec(permissions=PermissionPolicy(...))` 로 자동 허용 위험(기본: read 만) · 항상 묻거나 막을 도구를 정한다. 사용자 · 배포 설정(`Runner.stream(permissions=...)`)은 이를 더 엄격하게만 바꾸고, 정하지 않은 항목은 그대로 둔다. 서브에이전트는 설정과 부모의 ask / deny 를 따르되 자동 허용 위험은 자기 것을 쓴다. 막은 도구는 모델에 보이지 않는다.
+
+**승인은 콜백이 아니라 실행 중단 · 재개다.** 승인이 필요한 호출이 나오면 그 턴의 나머지 호출을 마치고 run 이 `approval_required` 로 끝난다(`approval.requested` 이벤트, 대기 호출은 세션 상태에 저장). 다음 요청의 `approvals: {call_id: "approve" | "deny"}` 가 같은 call_id 에만 답하고 새 메시지 없이 이어 간다 — 답하지 않은 호출 · 새 메시지와 함께 남은 호출은 거부다. 관찰자(SSE)가 끊겨도 대기 중인 호출은 자동 승인되거나 실행되지 않는다. deny 규칙은 승인보다 먼저이고, 거부한 호출은 정책이 바뀌어도 돌지 않는다. 승인된 호출은 많아야 한 번 실행된다 — 재개가 시작될 때 대기 호출을 "처리 중"으로 저장하고, 백엔드가 결과를 넣은 직후 `ctx.checkpoint` 로 상태를 저장한다. 그 사이에 run 이 죽은 호출은 다시 실행하지 않고 "중단됨(결과 불명)" 결과로 모델에 알린다. 멈췄다 이어 갈 수 없는 경우(Agent SDK 백엔드 — CLI 가 호출을 run 사이에 들고 있을 수 없다, 서브에이전트 안의 호출)는 실행하지 않고 모델에 오류 결과로 알린다. 새 백엔드는 `supports_approval` · `ToolOutcome.pending` · `RunContext.resume_pending` + `checkpoint` 로 맞춘다(checkpoint 없이 재개하면 run 이 실패한다).
+
+실패는 예외로 던지면 된다 — 모델에는 오류 결과로 간다. 결과는 문자열, 크기는 `ContextPolicy.tool_result_max_chars` 로 잘린다.
 
 ## 백엔드 추가
 

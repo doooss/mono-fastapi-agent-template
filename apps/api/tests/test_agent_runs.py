@@ -7,8 +7,8 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import func, select, update
 
-from agent_core import Backend, BackendError
-from agent_core.testing import ScriptedBackend
+from agent_core import AgentSpec, Backend, BackendError, ToolInput, tool
+from agent_core.testing import ScriptedBackend, ScriptedTurn
 from api.modules.agents.models import AgentRun, AgentRunEvent
 from fastapi_common import utcnow
 
@@ -75,7 +75,7 @@ async def test_request_errors_use_the_error_envelope(client: httpx.AsyncClient) 
 
 
 async def test_backend_failure_streams_run_failed_and_marks_the_run(
-    make_app: Callable[[dict[str, Backend]], FastAPI], parse_sse: Sse
+    make_app: Callable[..., FastAPI], parse_sse: Sse
 ) -> None:
     failing = ScriptedBackend({}, fail_with=BackendError("UPSTREAM_UNAVAILABLE", "down"))
     app = make_app({"messages": failing})
@@ -203,3 +203,65 @@ async def test_delete_session_rejects_active_run_and_allows_stale_run(
 
         deleted = await c.delete(f"/v1/sessions/{session_id}")
         assert deleted.status_code == 200
+
+
+class NoteInput(ToolInput):
+    text: str
+
+
+sent: list[str] = []
+
+
+@tool()  # undeclared risk: needs approval
+async def send_note(args: NoteInput) -> str:
+    """Send a note."""
+    sent.append(args.text)
+    return "sent"
+
+
+async def test_a_run_waits_for_approval_and_a_later_request_answers_it_by_call_id(
+    make_app: Callable[..., FastAPI], parse_sse: Sse
+) -> None:
+    sent.clear()
+    spec = AgentSpec(
+        name="assistant",
+        description="d",
+        model="m",
+        instructions=("x",),
+        tools=(send_note,),
+    )
+    script = ScriptedBackend(
+        {
+            "assistant": [
+                ScriptedTurn(tool_calls=[("send_note", {"text": "hi"})]),
+                ScriptedTurn(text="ok"),
+            ]
+        }
+    )
+    app = make_app({"messages": script}, {"assistant": spec})
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c,
+    ):
+        first = await run(c, {"input": "send it"})
+        events = parse_sse(first.text)
+        asked = [e for e in events if e["type"] == "approval.requested"]
+        assert [(e["name"], e["permission"]) for e in asked] == [("send_note", "ask")]
+        assert events[-1]["stop_reason"] == "approval_required"
+        assert sent == []
+        session_id = first.headers["x-session-id"]
+        call_id = asked[0]["call_id"]
+
+        stale = await run(c, {"session_id": session_id, "approvals": {"other": "approve"}})
+        assert (stale.status_code, stale.json()["code"]) == (409, "APPROVAL_MISMATCH")
+        no_session = await run(c, {"approvals": {call_id: "approve"}})
+        assert no_session.status_code == 400
+
+        resumed = await run(c, {"session_id": session_id, "approvals": {call_id: "approve"}})
+        resumed_events = parse_sse(resumed.text)
+        assert sent == ["hi"]
+        assert resumed_events[-1]["stop_reason"] == "end_turn"
+        # Answered once: the same answer again matches nothing.
+        again = await run(c, {"session_id": session_id, "approvals": {call_id: "approve"}})
+        assert again.json()["code"] == "APPROVAL_MISMATCH"
+        assert sent == ["hi"]

@@ -3,6 +3,7 @@
 from agent_core.events import (
     TERMINAL_EVENTS,
     AgentEvent,
+    ApprovalRequested,
     ContextCompacted,
     ContextEdited,
     RunCompleted,
@@ -24,11 +25,13 @@ from agent_core.runtime import (
     BackendError,
     BackendResult,
     InMemorySessionStore,
+    PendingCall,
     RunContext,
     Runner,
     SessionState,
     SessionStore,
     ToolOutcome,
+    pending_call_ids,
 )
 from agent_core.spec import AgentSpec, ContextPolicy, LoopPolicy
 from agent_core.tools import ToolInput, ToolSpec, tool
@@ -37,6 +40,7 @@ __all__ = [
     "TERMINAL_EVENTS",
     "AgentEvent",
     "AgentSpec",
+    "ApprovalRequested",
     "Backend",
     "BackendError",
     "BackendResult",
@@ -46,6 +50,7 @@ __all__ = [
     "Decision",
     "InMemorySessionStore",
     "LoopPolicy",
+    "PendingCall",
     "PermissionPolicy",
     "Risk",
     "RunCompleted",
@@ -69,5 +74,6 @@ __all__ = [
     "Usage",
     "Verdict",
     "decide",
+    "pending_call_ids",
     "tool",
 ]

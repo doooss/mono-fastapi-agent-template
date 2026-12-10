@@ -1,4 +1,5 @@
 import type {
+  ApprovalRequestedEvent,
   ToolPermission,
   AgentEvent,
   RunEventOut,
@@ -384,4 +385,11 @@ export function buildRunInspection(
     contextNotices,
     events,
   };
+}
+
+/** 승인을 기다리며 멈춘 run 의 도구 호출 — 멈추지 않은 run 이면 빈 목록 */
+export function waitingApprovals(events: readonly AgentEvent[]): ApprovalRequestedEvent[] {
+  const end = events.find((e) => e.type === 'run.completed');
+  if (end?.type !== 'run.completed' || end.stop_reason !== 'approval_required') return [];
+  return events.filter((e): e is ApprovalRequestedEvent => e.type === 'approval.requested');
 }

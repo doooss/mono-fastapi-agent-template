@@ -83,8 +83,14 @@ async def create_run(name: str, body: RunRequest, service: Service) -> EventSour
     session_id, run_id, backend = await service.start(spec, body)
 
     async def events() -> AsyncIterator[ServerSentEvent]:
+        approvals = {k: v == "approve" for k, v in (body.approvals or {}).items()}
         async for event in service.stream(
-            spec=spec, session_id=session_id, run_id=run_id, backend=backend, prompt=body.input
+            spec=spec,
+            session_id=session_id,
+            run_id=run_id,
+            backend=backend,
+            prompt=body.input,
+            approvals=approvals,
         ):
             yield ServerSentEvent(data=event.model_dump_json(), event=event.type, id=str(event.seq))
 

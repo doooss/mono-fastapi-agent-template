@@ -14,6 +14,7 @@ from opentelemetry.trace import Span, Status, StatusCode
 
 from agent_core.events import (
     AgentEvent,
+    ApprovalRequested,
     ContextCompacted,
     ContextEdited,
     RunCompleted,
@@ -200,6 +201,12 @@ class Observer:
                         "agent.tool.permission": event.permission,
                     },
                 )
+            case ApprovalRequested():
+                # The call waits for a person and may be answered in another run: close it here.
+                span = self._tool_spans.pop(event.call_id, None)
+                if span:
+                    span.set_attribute("agent.tool.waiting_for_approval", True)
+                    span.end(end_time=_ns(event.ts))
             case ToolResult():
                 span = self._tool_spans.pop(event.call_id, None)
                 if span:

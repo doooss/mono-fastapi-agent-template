@@ -1,4 +1,11 @@
-export type StopReason = 'end_turn' | 'max_turns' | 'refusal' | 'budget' | 'cancelled';
+export type StopReason =
+  | 'end_turn'
+  | 'max_turns'
+  | 'refusal'
+  | 'budget'
+  | 'cancelled'
+  /** 사람 승인을 기다리는 도구 호출에서 멈췄다 — 다음 요청의 approvals 로 이어 간다 */
+  | 'approval_required';
 
 export type RunStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 
@@ -38,10 +45,15 @@ export interface SessionOut {
   updated_at: string;
 }
 
+export type ApprovalAnswer = 'approve' | 'deny';
+
 export interface RunRequest {
-  input: string;
+  /** 새 메시지. 없으면 approvals 만 답하고 이어 간다 */
+  input?: string;
   session_id?: string | null;
   backend?: string | null;
+  /** 멈춘 도구 호출에 대한 답 — call_id 로 맞춘다. 빠진 호출은 거부된다 */
+  approvals?: Record<string, ApprovalAnswer>;
 }
 
 export interface RunOut {
@@ -119,7 +131,8 @@ export interface ToolCallEvent extends BaseEvent {
   permission?: ToolPermission;
 }
 
-export type ToolPermission = 'allow' | 'ask' | 'human_only' | 'deny';
+/** allow: 정책으로 실행, approved: 사람이 승인해 실행, 나머지는 실행되지 않았다 */
+export type ToolPermission = 'allow' | 'approved' | 'ask' | 'human_only' | 'deny';
 
 export interface ToolResultEvent extends BaseEvent {
   type: 'tool.result';
@@ -167,6 +180,15 @@ export interface RunCompletedEvent extends BaseEvent {
   duration_ms: number;
 }
 
+export interface ApprovalRequestedEvent extends BaseEvent {
+  type: 'approval.requested';
+  call_id: string;
+  name: string;
+  input: Record<string, unknown>;
+  permission: 'ask' | 'human_only';
+  reason: string;
+}
+
 export interface RunFailedEvent extends BaseEvent {
   type: 'run.failed';
   code: string;
@@ -175,6 +197,7 @@ export interface RunFailedEvent extends BaseEvent {
 
 export type AgentEvent =
   | RunStartedEvent
+  | ApprovalRequestedEvent
   | TurnStartedEvent
   | TextDeltaEvent
   | TurnCompletedEvent

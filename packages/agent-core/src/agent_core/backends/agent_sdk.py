@@ -165,12 +165,21 @@ class CallIds:
 
 class AgentSdkBackend:
     name = "agent_sdk"
+    # A CLI process cannot leave a tool call unanswered between runs: calls that need approval
+    # are refused instead (see agent_core.permissions).
+    supports_approval = False
 
     def __init__(self, *, api_key: str | None, workdir: Path) -> None:
         self._env = {"ANTHROPIC_API_KEY": api_key} if api_key else {}
         self._workdir = workdir
 
-    async def run(self, ctx: RunContext, prompt: str, state: SessionState | None) -> BackendResult:
+    async def run(
+        self, ctx: RunContext, prompt: str | None, state: SessionState | None
+    ) -> BackendResult:
+        if prompt is None:
+            raise BackendError(
+                "NOTHING_TO_RESUME", "이 백엔드는 승인 대기 후 재개를 지원하지 않습니다."
+            )
         spec = ctx.spec
         call_ids = CallIds()
         fatal: list[BackendError] = []

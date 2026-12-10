@@ -109,11 +109,16 @@ function RunCard({
 }) {
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-2xl rounded-tr-sm border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap text-zinc-100">
-          {prompt}
+      {prompt ? (
+        <div className="flex justify-end">
+          <div className="max-w-[85%] rounded-2xl rounded-tr-sm border border-zinc-800 bg-zinc-900 px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap text-zinc-100">
+            {prompt}
+          </div>
         </div>
-      </div>
+      ) : (
+        // 새 메시지 없이 승인 응답으로 이어 간 run
+        <div className="text-right text-[11px] text-zinc-500">도구 호출 승인에 답하고 이어서 실행</div>
+      )}
 
       <div className="flex items-start gap-3">
         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-blue-400">
@@ -181,7 +186,7 @@ function RunCard({
             ) : null}
             {stopReason && stopReason !== 'end_turn' ? (
               <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
-                {stopReason}
+                {stopReason === 'approval_required' ? '승인 대기' : stopReason}
               </span>
             ) : null}
 

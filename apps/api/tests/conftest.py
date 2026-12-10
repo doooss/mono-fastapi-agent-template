@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from pydantic import SecretStr
 
-from agent_core import Backend
+from agent_core import AgentSpec, Backend
 from agent_core.testing import ScriptedBackend, ScriptedTurn
 from api.main import create_app
 from api.settings import Settings
@@ -22,10 +22,14 @@ SCRIPT = {
 }
 
 
-AppFactory = Callable[[Mapping[str, Backend] | None], FastAPI]
+AppFactory = Callable[..., FastAPI]
 
 
-def _make_app(tmp_path: Path, backends: Mapping[str, Backend] | None = None) -> FastAPI:
+def _make_app(
+    tmp_path: Path,
+    backends: Mapping[str, Backend] | None = None,
+    agents: Mapping[str, AgentSpec] | None = None,
+) -> FastAPI:
     settings = Settings(
         DATABASE_URL=f"sqlite+aiosqlite:///{tmp_path / 'test.sqlite'}",
         DB_MIGRATE_ON_START=True,
@@ -36,6 +40,7 @@ def _make_app(tmp_path: Path, backends: Mapping[str, Backend] | None = None) -> 
         settings,
         backends=backends
         or {"messages": ScriptedBackend(SCRIPT), "managed": ScriptedBackend(SCRIPT)},
+        agents=agents,
     )
 
 
@@ -43,8 +48,11 @@ def _make_app(tmp_path: Path, backends: Mapping[str, Backend] | None = None) -> 
 def make_app(tmp_path: Path) -> AppFactory:
     """App on a fresh SQLite file (migrated at startup) with scripted backends."""
 
-    def factory(backends: Mapping[str, Backend] | None = None) -> FastAPI:
-        return _make_app(tmp_path, backends)
+    def factory(
+        backends: Mapping[str, Backend] | None = None,
+        agents: Mapping[str, AgentSpec] | None = None,
+    ) -> FastAPI:
+        return _make_app(tmp_path, backends, agents)
 
     return factory
 

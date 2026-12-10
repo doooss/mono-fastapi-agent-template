@@ -92,6 +92,13 @@ support = AgentSpec(
 )
 ```
 
+승인이 필요한 도구 호출(선언하지 않은 위험, `persistent=True`, 정책의 `ask`)이 나오면 run 이 `stop_reason: "approval_required"` 로 멈춘다. 웹 UI 는 입력창 위에 호출 이름과 인자를 보여 주고, 답은 같은 엔드포인트로 보낸다.
+
+```http
+POST /v1/agents/assistant/runs
+{"session_id": "...", "approvals": {"<call_id>": "approve"}}
+```
+
 규칙 → [.claude/rules/agent.md](.claude/rules/agent.md).
 
 ## 작업 방식 — pstack

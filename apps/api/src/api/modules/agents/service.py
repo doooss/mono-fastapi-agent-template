@@ -15,6 +15,7 @@ from agent_core import (
     Runner,
     SessionState,
     TextDelta,
+    pending_call_ids,
 )
 from api.modules.agents.models import AgentRun, AgentRunEvent, AgentSession
 from api.modules.agents.schemas import RunRequest
@@ -83,6 +84,17 @@ class AgentRunService:
                     )
                 backend = row.backend
                 session_id = row.id
+                if request.approvals:
+                    # Match by call id only: an answer to a call the session is not waiting on
+                    # (stale card, another tab answered first) must not approve anything. The
+                    # Runner checks again against the state it loads, closing the race here.
+                    waiting = set(pending_call_ids(row.state))
+                    if not waiting or not set(request.approvals) <= waiting:
+                        raise AppError(
+                            409,
+                            "APPROVAL_MISMATCH",
+                            "승인을 기다리는 도구 호출과 맞지 않습니다. 다시 불러온 뒤 시도하세요.",
+                        )
             else:
                 backend = request.backend or self.default_backend
                 session_id = ""
@@ -91,12 +103,13 @@ class AgentRunService:
                     400, "BACKEND_NOT_AVAILABLE", "사용할 수 없는 백엔드입니다.", backend
                 )
             if not session_id:
-                title = request.input.strip()[:50] or request.input[:50]
+                text = request.input or ""
+                title = text.strip()[:50] or text[:50]
                 row = AgentSession(agent=spec.name, backend=backend, title=title)
                 session.add(row)
                 await session.commit()
                 session_id = row.id
-        return session_id, await self._insert_run(session_id, request.input), backend
+        return session_id, await self._insert_run(session_id, request.input or ""), backend
 
     async def _insert_run(self, session_id: str, prompt: str) -> str:
         for attempt in range(2):
@@ -149,13 +162,25 @@ class AgentRunService:
             return bool(getattr(result, "rowcount", 0))
 
     async def stream(
-        self, *, spec: AgentSpec, session_id: str, run_id: str, backend: str, prompt: str
+        self,
+        *,
+        spec: AgentSpec,
+        session_id: str,
+        run_id: str,
+        backend: str,
+        prompt: str | None,
+        approvals: Mapping[str, bool] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         final: AgentEvent | None = None
         recorded: list[AgentRunEvent] = []
         try:
             async for event in self._runner.stream(
-                spec=spec, prompt=prompt, backend=backend, session_id=session_id, run_id=run_id
+                spec=spec,
+                prompt=prompt,
+                backend=backend,
+                session_id=session_id,
+                run_id=run_id,
+                approvals=approvals,
             ):
                 if not isinstance(event, TextDelta):
                     recorded.append(

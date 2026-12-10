@@ -170,7 +170,7 @@ async def test_backend_failure_ends_with_run_failed(error: Exception, code: str)
 async def test_run_timeout_fails_the_run_and_keeps_the_previous_state() -> None:
     class Hanging(ScriptedBackend):
         async def run(
-            self, ctx: RunContext, prompt: str, state: SessionState | None
+            self, ctx: RunContext, prompt: str | None, state: SessionState | None
         ) -> BackendResult:
             await asyncio.sleep(10)
             raise AssertionError("unreachable")
@@ -249,7 +249,7 @@ async def test_closing_the_stream_under_anyio_lets_backend_cleanup_finish() -> N
 
     class Hanging(ScriptedBackend):
         async def run(
-            self, ctx: RunContext, prompt: str, state: SessionState | None
+            self, ctx: RunContext, prompt: str | None, state: SessionState | None
         ) -> BackendResult:
             entered.set()
             try:
@@ -273,3 +273,13 @@ async def test_closing_the_stream_under_anyio_lets_backend_cleanup_finish() -> N
         group.cancel_scope.cancel()
 
     assert cleaned == [0, 1, 2]
+
+
+async def test_the_memory_store_keeps_a_copy_like_a_database() -> None:
+    # A backend checkpoints its history and keeps appending to it; a later failure must not
+    # leak those unsaved turns into the stored session.
+    store = InMemorySessionStore()
+    history: SessionState = {"messages": [{"role": "user"}]}
+    await store.save_state("s", history)
+    history["messages"].append({"role": "assistant"})
+    assert await store.load_state("s") == {"messages": [{"role": "user"}]}

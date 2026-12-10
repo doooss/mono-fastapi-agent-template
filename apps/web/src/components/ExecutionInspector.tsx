@@ -26,7 +26,7 @@ interface ExecutionInspectorProps {
 }
 
 // 권한 판정으로 실행되지 않은 호출 — 시간 대신 이유를 보인다
-const PERMISSION_LABELS: Record<Exclude<ToolPermission, 'allow'>, string> = {
+const PERMISSION_LABELS: Record<Exclude<ToolPermission, 'allow' | 'approved'>, string> = {
   ask: '승인 필요 · 실행 안 됨',
   human_only: '사람 승인 필요 · 실행 안 됨',
   deny: '거부됨',
@@ -58,7 +58,7 @@ function ToolCard({ tool }: { tool: ToolActivity }) {
         />
         <span className="truncate font-mono font-medium text-zinc-200">{tool.name}</span>
         <span className="ml-auto shrink-0 font-mono text-[10px] text-zinc-500">
-          {tool.permission !== 'allow'
+          {tool.permission !== 'allow' && tool.permission !== 'approved'
             ? PERMISSION_LABELS[tool.permission]
             : tool.status === 'running'
               ? '실행 중'

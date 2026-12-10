@@ -28,8 +28,9 @@ from agent_core.backends.agent_sdk import (
     StreamTranslator,
     result_stop_reason,
 )
-from agent_core.backends.managed import ManagedTranslator
-from agent_core.backends.messages import append_user, context_events
+from agent_core.backends.managed import ManagedTranslator, opening_events
+from agent_core.backends.messages import answer_resumed, append_user, context_events
+from agent_core.runtime import PendingCall, ToolOutcome
 
 
 def test_sdk_stream_events_become_one_turn_with_merged_usage() -> None:
@@ -183,3 +184,37 @@ async def test_sdk_session_without_a_local_transcript_fails_before_starting_the_
 
     assert isinstance(events[-1], RunFailed)
     assert events[-1].code == "SESSION_STATE_LOST"
+
+
+def _tool_uses(*ids: str) -> dict[str, Any]:
+    return {
+        "role": "assistant",
+        "content": [{"type": "tool_use", "id": i, "name": "t", "input": {}} for i in ids],
+    }
+
+
+def _answered(*ids: str) -> list[tuple[PendingCall, ToolOutcome]]:
+    return [(PendingCall(call_id=i, name="t", input={}), ToolOutcome(i, False)) for i in ids]
+
+
+def test_resumed_results_answer_every_tool_use_once_in_one_user_message() -> None:
+    # One call ran before the pause, one waited: both results end up in the same user message.
+    partial = [
+        _tool_uses("a", "b"),
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a"}]},
+    ]
+    answer_resumed(partial, _answered("b"))
+    append_user(partial, [{"type": "text", "text": "next"}])
+    assert [b.get("tool_use_id", b["type"]) for b in partial[-1]["content"]] == ["a", "b", "text"]
+
+    # Every call waited: the results open a new user message.
+    waited = [_tool_uses("a")]
+    answer_resumed(waited, _answered("a"))
+    assert [m["role"] for m in waited] == ["assistant", "user"]
+
+
+def test_managed_answers_waiting_calls_before_the_new_message() -> None:
+    events = opening_events(_answered("c1"), "next")
+    assert [e["type"] for e in events] == ["user.custom_tool_result", "user.message"]
+    assert events[0]["custom_tool_use_id"] == "c1"
+    assert [e["type"] for e in opening_events([], "hi")] == ["user.message"]
